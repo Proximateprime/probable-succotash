@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/auth_error_text.dart';
 import '../widgets/app_ui.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -70,8 +71,9 @@ class _LoginScreenState extends State<LoginScreen> {
         Navigator.of(context).pushReplacementNamed('/home_dashboard');
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
-        _statusMessage = 'Sign in failed: $e';
+        _statusMessage = friendlyAuthErrorText(e);
         _statusIsError = true;
       });
     } finally {
@@ -102,8 +104,9 @@ class _LoginScreenState extends State<LoginScreen> {
         _statusIsError = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
-        _statusMessage = 'Reset password failed: $e';
+        _statusMessage = friendlyAuthErrorText(e);
         _statusIsError = true;
       });
     } finally {
@@ -139,7 +142,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _statusMessage = 'Could not resend confirmation: $e';
+        _statusMessage = friendlyAuthErrorText(e);
         _statusIsError = true;
       });
     } finally {
@@ -203,7 +206,7 @@ class _LoginScreenState extends State<LoginScreen> {
         if (errorText.toLowerCase().contains('already registered')) {
           _statusMessage = 'That email already has an account. Try signing in.';
         } else {
-          _statusMessage = 'Sign up failed: $e';
+          _statusMessage = friendlyAuthErrorText(e);
         }
         _statusIsError = true;
       });
