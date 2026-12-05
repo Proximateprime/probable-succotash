@@ -43,3 +43,10 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local secrets and build archives
+.env
+.env.*
+!.env.example
+*.zip
+tools/*.exe
