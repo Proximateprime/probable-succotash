@@ -100,7 +100,7 @@ class LandingPage extends StatelessWidget {
     return Row(
       children: [
         Text(
-          'SprayMap Pro',
+          'CoverTrack',
           style: GoogleFonts.roboto(
             fontSize: 20,
             fontWeight: FontWeight.w800,
@@ -347,7 +347,7 @@ class LandingPage extends StatelessWidget {
         title:
             'Misses, overlaps, callbacks, and weak proof all cut into margin.',
         subtitle:
-            'SprayMap Pro is built for crews that need tighter execution and cleaner proof without enterprise hardware.',
+            'CoverTrack is built for crews that need tighter execution and cleaner proof without enterprise hardware.',
       ),
       cards: cards,
     );

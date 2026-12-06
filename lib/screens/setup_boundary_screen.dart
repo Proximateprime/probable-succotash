@@ -1507,7 +1507,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
               ),
               children: [
                 TileLayer(
-                  urlTemplate: _satelliteUrlTemplate,
+                  urlTemplate: MapTileDefaults.satellite(_satelliteUrlTemplate),
                   userAgentPackageName: MapTileDefaults.userAgent,
                   errorImage: MapTileDefaults.offlineTileImage,
                   evictErrorTileStrategy:

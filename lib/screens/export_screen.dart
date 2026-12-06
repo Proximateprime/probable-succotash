@@ -333,7 +333,7 @@ class _ExportScreenState extends State<ExportScreen> {
           margin: const pw.EdgeInsets.all(32),
           build: (context) => [
             pw.Text(
-              'SprayMap Pro Proof of Coverage',
+              'CoverTrack Proof of Coverage',
               style: pw.TextStyle(fontSize: 24, fontWeight: pw.FontWeight.bold),
             ),
             pw.SizedBox(height: 20),
@@ -576,6 +576,18 @@ class _ExportScreenState extends State<ExportScreen> {
       logger.i(
         'Uploading PDF for property ${widget.propertyId}, session ${widget.sessionId}',
       );
+
+      if (StorageService.uploadsDisabled) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Proof PDF ready. Tap View PDF to open it.'),
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
+        return;
+      }
 
       // Upload PDF to Supabase Storage
       final storage = StorageService();

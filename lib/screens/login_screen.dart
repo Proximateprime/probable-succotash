@@ -231,7 +231,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 16),
               const Text(
-                'SprayMap Pro',
+                'CoverTrack',
                 style: TextStyle(
                   fontSize: 32,
                   fontWeight: FontWeight.bold,

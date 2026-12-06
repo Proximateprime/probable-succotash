@@ -434,6 +434,8 @@ class _TrackingScreenState extends State<TrackingScreen>
     await _hydrateFromOfflineDraft();
     await _loadPropertyMapData();
     await _primeCurrentLocation();
+    // Leaving the screen while it loads must not start tracking afterwards.
+    if (!mounted) return;
     _startTracking();
     _startElapsedTimer();
     // Keep screen alive while actively tracking — released on stop/pause/dispose.
@@ -713,7 +715,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     messenger.showMaterialBanner(
       MaterialBanner(
         content: const Text(
-          'Offline â€“ session saved locally. Will sync when online.',
+          'Offline: session saved locally. Will sync when online.',
         ),
         actions: [
           TextButton(
@@ -754,9 +756,11 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (_mapBounds == null || forceRecenter) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          // Center on the fix without zooming out of a small field that
+          // the map has already fitted.
           _mapController.move(
             LatLng(position.latitude, position.longitude),
-            17,
+            math.max(17.0, _mapController.camera.zoom),
           );
         });
       }
@@ -881,6 +885,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     // Always begin from a fresh live fix so Start Tracking snaps to real location.
     await _primeCurrentLocation(forceRecenter: true);
+    if (!mounted) return;
     if (_isTracking && !_isSessionEnded) {
       unawaited(_enablePersistentWakelock());
     }
@@ -1159,7 +1164,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   void _startElapsedTimer() {
     _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (_isSessionEnded) {
+      if (_isSessionEnded || !mounted) {
         timer.cancel();
         return;
       }
@@ -1436,7 +1441,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     final now = DateTime.now().toUtc();
     final header = <String>[
       '     3.03           OBSERVATION DATA    M                   RINEX VERSION / TYPE',
-      'SprayMap Pro        GitHub Copilot                          PGM / RUN BY / DATE',
+      'CoverTrack          CoverTrack                              PGM / RUN BY / DATE',
       'Use free RTKLIB software + nearby CORS data for 10-50 cm accuracy COMMENT',
       '${now.year.toString().padLeft(4)}${now.month.toString().padLeft(3)}${now.day.toString().padLeft(3)}${now.hour.toString().padLeft(3)}${now.minute.toString().padLeft(3)}${now.second.toString().padLeft(3)}     GPS         TIME OF FIRST OBS',
       '                                                            END OF HEADER',
@@ -3475,7 +3480,7 @@ Future<void> _stopTracking() async {
                         TileLayer(
                           urlTemplate: _property?.hasOrthomosaic() == true
                               ? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
-                              : _satelliteUrlTemplate,
+                              : MapTileDefaults.satellite(_satelliteUrlTemplate),
                           subdomains: _property?.hasOrthomosaic() == true
                               ? const ['a', 'b', 'c']
                               : const [],

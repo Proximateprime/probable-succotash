@@ -2052,7 +2052,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     }),
                     const SizedBox(height: 4),
                     Text(
-                      'Tap to see full activity log â†’',
+                      'Tap to see full activity log →',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                             color: scheme.primary.withValues(alpha: 0.85),
                             fontWeight: FontWeight.w700,
@@ -3072,8 +3072,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
         ),
         children: [
           TileLayer(
-            urlTemplate:
-                'https://mt.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+            urlTemplate: MapTileDefaults.satellite(
+                'https://mt.google.com/vt/lyrs=s&x={x}&y={y}&z={z}'),
             userAgentPackageName: MapTileDefaults.userAgent,
             errorImage: MapTileDefaults.offlineTileImage,
             evictErrorTileStrategy:
@@ -3461,11 +3461,15 @@ class _HomeDashboardState extends State<HomeDashboard> {
               message: addDisabled
                   ? 'Max maps reached for your tier - upgrade?'
                   : 'Add a new property',
-              child: AppPrimaryButton(
-                label: 'Add',
-                icon: Icons.add,
-                onPressed: addDisabled ? null : _showAddPropertyDialog,
-                isDense: true,
+              // The button fills its width, so give it one in the header.
+              child: SizedBox(
+                width: 112,
+                child: AppPrimaryButton(
+                  label: 'Add',
+                  icon: Icons.add,
+                  onPressed: addDisabled ? null : _showAddPropertyDialog,
+                  isDense: true,
+                ),
               ),
             ),
           ),
@@ -3837,7 +3841,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         const SizedBox(height: 12),
         _buildMoreActionCard(
           icon: Icons.info_outline,
-          title: 'About SprayMap Pro',
+          title: 'About CoverTrack',
           subtitle: 'Read product details and platform capabilities.',
           onTap: () => Navigator.pushNamed(context, '/about'),
         ),
@@ -4051,7 +4055,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
           children: [
             Icon(Icons.spa_outlined),
             SizedBox(width: 8),
-            Text('SprayMap Pro'),
+            Text('CoverTrack'),
           ],
         ),
         actions: [

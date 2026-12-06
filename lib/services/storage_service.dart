@@ -5,6 +5,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/db_names.dart';
 
 class StorageService {
+  /// When true, nothing is uploaded and callers keep files on the device.
+  /// The web demo sets this, since it has no storage to upload to.
+  static bool uploadsDisabled = false;
+
   final supabase = Supabase.instance.client;
   final Logger _logger = Logger();
 

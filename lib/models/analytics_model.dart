@@ -1,4 +1,4 @@
-/// Analytics data models for SprayMap Pro
+/// Analytics data models for CoverTrack
 
 class SessionStats {
   final int totalSessions;

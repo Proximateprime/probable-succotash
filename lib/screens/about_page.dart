@@ -23,7 +23,7 @@ class AboutPage extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('About SprayMap Pro'),
+        title: const Text('About CoverTrack'),
       ),
       body: Container(
         decoration: BoxDecoration(
@@ -272,7 +272,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.verified_outlined,
-            title: 'What SprayMap Pro Does',
+            title: 'What CoverTrack Does',
           ),
           const SizedBox(height: 16),
           LayoutBuilder(
@@ -603,7 +603,7 @@ class AboutPage extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            'SprayMap Pro is built with Flutter, Supabase, turf.dart, '
+            'CoverTrack is built with Flutter, Supabase, turf.dart, '
             'geolocator, flutter_map, and other open-source libraries.',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
@@ -614,7 +614,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '© ${DateTime.now().year} SprayMap Pro. All rights reserved.',
+            '© ${DateTime.now().year} CoverTrack. All rights reserved.',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
               fontSize: 12,

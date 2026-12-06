@@ -322,7 +322,8 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
               children: [
                 TileLayer(
                   urlTemplate:
-                      'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
+                      MapTileDefaults.satellite(
+                      'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'),
                   userAgentPackageName: MapTileDefaults.userAgent,
                   errorImage: MapTileDefaults.offlineTileImage,
                   evictErrorTileStrategy:
@@ -749,7 +750,8 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
               children: [
                 TileLayer(
                   urlTemplate:
-                      'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
+                      MapTileDefaults.satellite(
+                      'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'),
                   userAgentPackageName: MapTileDefaults.userAgent,
                   errorImage: MapTileDefaults.offlineTileImage,
                   evictErrorTileStrategy:

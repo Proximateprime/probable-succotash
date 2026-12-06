@@ -107,6 +107,24 @@ Optional: run a specific test file for a quick check:
 powershell -ExecutionPolicy Bypass -File .\tools\run_flutter_test.ps1 test\widget_test.dart
 ```
 
+## Web Demo
+
+A public demo of the real app that runs in the browser with no sign-in.
+It opens on an intro, asks for the visitor's location, and draws a sample
+yard where they are (or on a public park lawn if they say no). Starting a
+job walks the yard at about three times walking speed, so the map fills in
+on a desk too. A Phone view / App view switch shows the app in a phone
+frame or full width. All data is made up and kept in the page; nothing is
+saved.
+
+```bash
+tool/build_demo.sh                 # writes build/covertrack-demo-web.zip
+```
+
+Drag the zip's contents (or the `build/web` folder) onto Netlify Drop to
+host it. The demo's code is in `lib/demo/`, `lib/main_demo.dart` and
+`web_demo/index.html`.
+
 ## Key Screens
 
 ### Login Screen

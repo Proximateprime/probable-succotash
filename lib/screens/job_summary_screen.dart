@@ -105,6 +105,13 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       maxWidth: 2048,
     );
     if (picked == null) return;
+    if (StorageService.uploadsDisabled) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Photos aren't kept in this demo.")),
+      );
+      return;
+    }
 
     setState(() {
       _isUploadingPhoto = true;

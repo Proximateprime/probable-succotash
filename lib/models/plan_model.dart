@@ -35,7 +35,7 @@ class Plan {
         Plan(
           type: PlanType.hobbyist,
           name: 'Hobbyist',
-          description: 'Perfect for trying SprayMap',
+          description: 'Perfect for trying CoverTrack',
           pricing: {BillingPeriod.lifetime: 59},
           maxMaps: 1,
           maxUsers: 1,

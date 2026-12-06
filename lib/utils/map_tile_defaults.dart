@@ -16,4 +16,11 @@ class MapTileDefaults {
   ]));
 
   static const String userAgent = 'com.spraymappro.app';
+
+  /// When set, every satellite map uses this tile source instead of its
+  /// own. The web demo sets it to imagery that covers the whole world.
+  static String? satelliteOverride;
+
+  /// The satellite tile source to use, given the screen's own [fallback].
+  static String satellite(String fallback) => satelliteOverride ?? fallback;
 }

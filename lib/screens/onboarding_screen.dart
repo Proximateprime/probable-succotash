@@ -34,7 +34,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       icon: Icons.spa_outlined,
       gradientStart: Color(0xFF2E7D32),
       gradientEnd: Color(0xFF1565C0),
-      title: 'Welcome to SprayMap Pro',
+      title: 'Welcome to CoverTrack',
       subtitle: 'Precision tracking to never miss a spot.',
       description: 'Track every pass with confidence and keep proof for every job.',
     ),

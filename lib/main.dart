@@ -44,9 +44,13 @@ class CoverTrackApp extends StatelessWidget {
   const CoverTrackApp({
     Key? key,
     required this.themeController,
+    this.initialRoute = '/',
   }) : super(key: key);
 
   final ThemeController themeController;
+
+  /// The first screen. The web demo opens straight on '/home'.
+  final String initialRoute;
 
   @override
   Widget build(BuildContext context) {
@@ -60,24 +64,36 @@ class CoverTrackApp extends StatelessWidget {
       ],
       child: Consumer<ThemeController>(
         builder: (context, controller, child) => MaterialApp(
-          title: 'SprayMap Pro',
+          title: 'CoverTrack',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme(),
           darkTheme: AppTheme.darkTheme(),
           themeMode: controller.themeMode,
-          initialRoute: '/',
-          routes: {
-            '/': (context) => const LandingPage(),
-            '/about': (context) => const AboutPage(),
-            '/analytics': (context) => const AnalyticsScreen(),
-            '/login': (context) => const LoginScreen(),
-            '/signup': (context) => const LoginScreen(startInSignUpMode: true),
-            '/home': (context) => const HomeDashboard(),
-            '/home_dashboard': (context) => const HomeDashboard(),
-          },
+          initialRoute: initialRoute,
+          // For the demo, open on the initial route alone, without '/'
+          // underneath it, so Back doesn't land on the sign-in page.
+          onGenerateInitialRoutes: initialRoute == '/'
+              ? null
+              : (name) => [
+                    MaterialPageRoute<void>(
+                      settings: RouteSettings(name: name),
+                      builder: (context) =>
+                          _routes[name]?.call(context) ?? const LandingPage(),
+                    ),
+                  ],
+          routes: _routes,
         ),
       ),
     );
   }
-}
 
+  static final Map<String, WidgetBuilder> _routes = {
+    '/': (context) => const LandingPage(),
+    '/about': (context) => const AboutPage(),
+    '/analytics': (context) => const AnalyticsScreen(),
+    '/login': (context) => const LoginScreen(),
+    '/signup': (context) => const LoginScreen(startInSignUpMode: true),
+    '/home': (context) => const HomeDashboard(),
+    '/home_dashboard': (context) => const HomeDashboard(),
+  };
+}
