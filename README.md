@@ -261,16 +261,10 @@ flutter build appbundle --release
 - Check Dart SDK version (3.0+)
 - Verify no circular imports
 
-## Contributing
-
-1. Create feature branch: `git checkout -b feature/new-feature`
-2. Commit changes: `git commit -am 'Add feature'`
-3. Push to branch: `git push origin feature/new-feature`
-4. Open pull request
-
 ## License
 
-MIT License - see LICENSE file
+Copyright (c) 2026 Proximateprime. All rights reserved. This is proprietary software: you may
+not use, copy, modify or distribute it without written permission. See [LICENSE](LICENSE).
 
 ## Support
 
