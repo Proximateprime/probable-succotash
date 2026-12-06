@@ -28,6 +28,7 @@ import '../utils/map_tile_defaults.dart';
 import '../widgets/app_ui.dart';
 import 'export_screen.dart';
 import 'job_summary_screen.dart';
+import '../constants/db_names.dart';
 
 class TrackingScreen extends StatefulWidget {
   final String propertyId;
@@ -1343,7 +1344,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     try {
       final supabase = context.read<SupabaseService>();
       await supabase.client
-          .from('tracking_sessions')
+          .from(DbNames.trackingSessions)
           .delete()
           .eq('id', widget.sessionId);
     } catch (_) {

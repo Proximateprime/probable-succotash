@@ -6,6 +6,7 @@ import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'supabase_service.dart';
+import '../constants/db_names.dart';
 
 class OfflineSyncReport {
   const OfflineSyncReport({
@@ -229,7 +230,7 @@ class OfflineSessionService {
 
         try {
           await supabase.client
-              .from('tracking_sessions')
+              .from(DbNames.trackingSessions)
               .upsert(payload, onConflict: 'id');
           await _box!.delete(sessionId);
           synced++;
@@ -239,7 +240,7 @@ class OfflineSessionService {
             try {
               final fallback = _toLegacySupabasePayload(sourcePayload);
               await supabase.client
-                  .from('tracking_sessions')
+                  .from(DbNames.trackingSessions)
                   .upsert(fallback, onConflict: 'id');
               await _box!.delete(sessionId);
               synced++;

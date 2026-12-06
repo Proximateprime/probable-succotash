@@ -1,5 +1,6 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../constants/db_names.dart';
 
 class NetworkStatusService {
   static DateTime? _lastConfirmedOnlineAt;
@@ -56,7 +57,7 @@ class NetworkStatusService {
       // April 2026 hardening: avoid direct anon calls to PostgREST root (/rest/v1/).
       // We use the Supabase client API with a lightweight table query instead.
       await Supabase.instance.client
-          .from('profiles')
+          .from(DbNames.profiles)
           .select('id')
           .limit(1)
           .timeout(timeout);

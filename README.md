@@ -65,63 +65,23 @@ flutter pub get
 
 ### Step 2: Configure Supabase
 
+The app ships pointed at its live backend, a shared Supabase project where
+everything CoverTrack owns is prefixed `ct_` (tables, functions) or `ct-`
+(storage buckets). To use your own project instead:
+
 1. Create a Supabase project at [supabase.com](https://supabase.com)
-2. Open [lib/constants/app_constants.dart](lib/constants/app_constants.dart)
-3. Replace placeholders with your Supabase credentials:
+2. Run [migrations/020_covertrack_shared_project.sql](migrations/020_covertrack_shared_project.sql) in its SQL editor
+3. Build with your project's URL and publishable key:
 
-```dart
-const String supabaseUrl = 'YOUR_SUPABASE_URL';
-const String supabaseAnonKey = 'YOUR_SUPABASE_ANON_KEY';
+```bash
+flutter run --dart-define=SUPABASE_URL=https://YOUR_REF.supabase.co \
+  --dart-define=SUPABASE_ANON_KEY=YOUR_PUBLISHABLE_KEY
 ```
 
-### Step 3: Database Schema
+On the web, sign-up and reset emails link back to the page the app is
+served from, so add that address to your project's Auth redirect URLs.
 
-Create these tables in Supabase SQL editor:
-
-```sql
--- Users table
-CREATE TABLE users (
-  id UUID PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE,
-  display_name TEXT,
-  role TEXT DEFAULT 'hobbyist',
-  active_map_count INTEGER DEFAULT 0,
-  created_at TIMESTAMP DEFAULT NOW()
-);
-
--- Properties table
-CREATE TABLE properties (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  owner_id UUID NOT NULL REFERENCES users(id),
-  name TEXT NOT NULL,
-  address TEXT NOT NULL,
-  latitude DECIMAL(10, 6),
-  longitude DECIMAL(10, 6),
-  acreage DECIMAL(10, 2),
-  notes TEXT,
-  created_at TIMESTAMP DEFAULT NOW()
-);
-
--- Tracking sessions table
-CREATE TABLE tracking_sessions (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  property_id UUID NOT NULL REFERENCES properties(id),
-  user_id UUID NOT NULL REFERENCES users(id),
-  start_time TIMESTAMP NOT NULL,
-  end_time TIMESTAMP,
-  is_completed BOOLEAN DEFAULT FALSE,
-  paths JSONB DEFAULT '[]',
-  coverage_polygons JSONB DEFAULT '[]',
-  coverage_percent DECIMAL(5, 2),
-  total_distance_miles DECIMAL(10, 2),
-  duration_seconds INTEGER,
-  proof_pdf_url TEXT,
-  notes TEXT,
-  created_at TIMESTAMP DEFAULT NOW()
-);
-```
-
-### Step 4: Run
+### Step 3: Run
 
 ```bash
 # Run on Android/iOS device or emulator

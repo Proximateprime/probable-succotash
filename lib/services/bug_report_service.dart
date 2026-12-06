@@ -1,5 +1,6 @@
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../constants/db_names.dart';
 
 enum BugCategory {
   uiBug,
@@ -56,7 +57,7 @@ class BugReportService {
     final email = userEmail ?? client.auth.currentUser?.email;
 
     try {
-      await client.from('bug_reports').insert({
+      await client.from(DbNames.bugReports).insert({
         'user_id': userId,
         'user_email': email,
         'category': category.value,
