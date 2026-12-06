@@ -659,6 +659,11 @@ class _ExportScreenState extends State<ExportScreen> {
         _uploadFailed = false;
       });
 
+      if (StorageService.uploadsDisabled) {
+        _showMessage('Proof PDF ready. Tap View PDF to open it.');
+        return;
+      }
+
       logger.i(
         'Uploading PDF for property ${widget.propertyId}, session ${widget.sessionId}',
       );

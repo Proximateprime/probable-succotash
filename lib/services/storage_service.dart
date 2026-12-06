@@ -12,6 +12,10 @@ import '../constants/db_names.dart';
 /// reference, and call [StorageService.openableUrl] each time you need a
 /// link to open, share or download the file.
 class StorageService {
+  /// When true, nothing is uploaded and callers keep files on the device.
+  /// The web demo sets this, since it has no storage to upload to.
+  static bool uploadsDisabled = false;
+
   final supabase = Supabase.instance.client;
   final Logger _logger = Logger();
 

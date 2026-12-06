@@ -399,7 +399,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
                   ),
                   children: [
                     TileLayer(
-                      urlTemplate: kUsgsImageryUrlTemplate,
+                      urlTemplate: MapTileDefaults.satellite(kUsgsImageryUrlTemplate),
                       userAgentPackageName: MapTileDefaults.userAgent,
                       errorImage: MapTileDefaults.offlineTileImage,
                       evictErrorTileStrategy:

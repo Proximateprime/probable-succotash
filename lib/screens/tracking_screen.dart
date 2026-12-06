@@ -904,9 +904,11 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (_mapBounds == null || forceRecenter) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
+          // Center on the fix without zooming out of a small field that
+          // the map has already fitted.
           _mapController.move(
             LatLng(position.latitude, position.longitude),
-            17,
+            math.max(17.0, _mapController.camera.zoom),
           );
         });
       }
@@ -1535,7 +1537,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   void _startElapsedTimer() {
     _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (_isSessionEnded) {
+      if (_isSessionEnded || !mounted) {
         timer.cancel();
         return;
       }
@@ -4068,7 +4070,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                         TileLayer(
                           urlTemplate: _property?.hasOrthomosaic() == true
                               ? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
-                              : _satelliteUrlTemplate,
+                              : MapTileDefaults.satellite(_satelliteUrlTemplate),
                           subdomains: _property?.hasOrthomosaic() == true
                               ? const ['a', 'b', 'c']
                               : const [],

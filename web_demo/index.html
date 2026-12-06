@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="/">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="CoverTrack live demo: GPS proof of coverage for lawn and spray crews. Runs in your browser with sample data and no sign-in.">
+  <meta name="theme-color" content="#07080d">
+  <meta property="og:title" content="CoverTrack, live demo">
+  <meta property="og:description" content="GPS proof of coverage for lawn and spray crews. Sample data, no sign-in.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <title>CoverTrack, live demo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@125,800;125,900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #07080d; --bg2: #0e1018; --ink: #f3f4f8; --soft: #a3a9ba;
+      --line: #1d2130; --blue: #5b7bff; --coral: #ff6b57; --green: #5bd68a;
+    }
+    html, body { margin: 0; height: 100%; background: var(--bg); }
+
+    #intro {
+      position: fixed; inset: 0; z-index: 9999; overflow: hidden;
+      display: grid; place-items: center;
+      color: var(--ink); font-family: Inter, system-ui, sans-serif;
+      background: radial-gradient(120% 90% at 50% 20%, #151c44 0%, var(--bg) 62%);
+      transition: opacity .7s ease, filter .7s ease;
+    }
+    #intro.gone { opacity: 0; filter: blur(10px); pointer-events: none; }
+
+    /* Film grain */
+    #intro::after {
+      content: ""; position: absolute; inset: -50%; pointer-events: none; opacity: .07;
+      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+      animation: grain 1.2s steps(6) infinite;
+    }
+    @keyframes grain {
+      0% { transform: translate(0,0) } 33% { transform: translate(-3%,2%) }
+      66% { transform: translate(2%,-3%) } 100% { transform: translate(0,0) }
+    }
+
+    /* Letterbox bars, pulled away for the final card */
+    .bar { position: absolute; left: 0; right: 0; height: 7svh; background: #000; z-index: 3;
+           transition: transform 1s cubic-bezier(.7,0,.2,1); }
+    .bar.top { top: 0; } .bar.bottom { bottom: 0; }
+    #intro.open .bar.top { transform: translateY(-100%); }
+    #intro.open .bar.bottom { transform: translateY(100%); }
+
+    /* Title cards */
+    .card {
+      position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+      padding: 0 8vw; opacity: 0; pointer-events: none;
+    }
+    .card p {
+      margin: 0; font-family: Archivo, Inter, sans-serif; font-stretch: 125%; font-weight: 900;
+      font-size: clamp(30px, 6.4vw, 78px); line-height: 1.02; letter-spacing: -.02em;
+    }
+    .card .kicker { font-family: Inter, sans-serif; font-stretch: normal; font-weight: 600;
+      font-size: clamp(13px, 1.6vw, 17px); letter-spacing: .32em; text-transform: uppercase; color: var(--soft); }
+    .card em { font-style: normal; color: var(--blue); }
+    .card.play { animation: cardin 1.9s cubic-bezier(.2,.7,.2,1) forwards; }
+    @keyframes cardin {
+      0%   { opacity: 0; filter: blur(14px); transform: scale(1.12); }
+      28%  { opacity: 1; filter: blur(0);    transform: scale(1); }
+      78%  { opacity: 1; filter: blur(0);    transform: scale(.985); }
+      100% { opacity: 0; filter: blur(8px);  transform: scale(.96); }
+    }
+
+    /* Final card */
+    #final {
+      position: relative; z-index: 2; text-align: center; padding: 0 24px; max-width: 760px;
+      opacity: 0; transform: scale(1.06); filter: blur(14px);
+      transition: opacity 1s ease, transform 1.2s cubic-bezier(.2,.7,.2,1), filter 1s ease;
+    }
+    #intro.open #final { opacity: 1; transform: none; filter: none; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 99px;
+      font-size: 13px; font-weight: 700; color: var(--coral);
+      background: rgba(255,107,87,.12); border: 1px solid rgba(255,107,87,.45);
+    }
+    .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--coral);
+              box-shadow: 0 0 0 0 rgba(255,107,87,.6); animation: ping 1.8s infinite; }
+    @keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(255,107,87,.55) } 100% { box-shadow: 0 0 0 12px rgba(255,107,87,0) } }
+    #final h1 {
+      margin: 22px 0 14px; font-family: Archivo, Inter, sans-serif; font-stretch: 125%; font-weight: 900;
+      font-size: clamp(52px, 11vw, 132px); line-height: .92; letter-spacing: -.035em;
+    }
+    #final h1 span { color: var(--blue); }
+    #final .tag { margin: 0 auto 30px; max-width: 520px; color: var(--soft); font-size: clamp(16px, 2vw, 19px); line-height: 1.5; }
+    .actions { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+    #start {
+      font: 700 17px Inter, sans-serif; color: var(--ink); background: var(--blue); border: 0;
+      padding: 16px 30px; border-radius: 99px; cursor: pointer; min-width: 220px;
+      box-shadow: 0 14px 40px -12px rgba(91,123,255,.7); transition: transform .15s ease, box-shadow .15s ease, opacity .2s;
+    }
+    #start:hover { transform: translateY(-1px); box-shadow: 0 18px 46px -12px rgba(91,123,255,.85); }
+    #start[disabled] { cursor: progress; opacity: .75; transform: none; }
+    #nolocation { background: none; border: 0; color: var(--soft); font: 500 14px Inter, sans-serif;
+                  text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+    #nolocation[hidden] { display: none; }
+    .note { margin-top: 20px; color: #6f768a; font-size: 13px; line-height: 1.5; }
+    .note b { color: var(--soft); font-weight: 600; }
+
+    #skip {
+      position: absolute; z-index: 4; top: calc(7svh + 14px); right: 18px;
+      font: 600 13px Inter, sans-serif; color: var(--soft); background: rgba(14,16,24,.7);
+      border: 1px solid var(--line); border-radius: 99px; padding: 7px 14px; cursor: pointer;
+    }
+    #intro.open #skip { display: none; }
+
+    .spinner { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px;
+               border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%;
+               animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg) } }
+
+    @media (prefers-reduced-motion: reduce) {
+      .card { display: none; } #intro::after { animation: none; }
+      #final, .bar { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="intro" aria-live="polite">
+    <div class="bar top"></div>
+    <div class="bar bottom"></div>
+    <button id="skip" type="button">Skip</button>
+
+    <div class="card"><p class="kicker">A Mark Proximate project</p></div>
+    <div class="card"><p>Spray crews work <em>blind</em>.</p></div>
+    <div class="card"><p>Which strip did we miss?<br>Did we hit the <em>flower bed</em>?</p></div>
+    <div class="card"><p>Now every pass is <em>on the map</em>.</p></div>
+
+    <div id="final">
+      <span class="pill"><i></i>Live demo &middot; sample data</span>
+      <h1>Cover<span>Track</span></h1>
+      <p class="tag">GPS proof of coverage for lawn and spray crews. Walk the job, watch the map fill in, and hand the customer a report.</p>
+      <div class="actions">
+        <button id="start" type="button">Start the demo</button>
+        <button id="nolocation" type="button">Use a sample spot instead</button>
+      </div>
+      <p class="note">Your browser will ask for your location so the demo yard is drawn <b>where you are</b>.<br>No sign-in, and nothing you do here is saved.</p>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var intro = document.getElementById('intro');
+      var start = document.getElementById('start');
+      var noLoc = document.getElementById('nolocation');
+      var skip = document.getElementById('skip');
+      var cards = Array.prototype.slice.call(document.querySelectorAll('.card'));
+      var timers = [];
+      var firstFrame = false, started = false;
+
+      // The app waits on this, so the location prompt follows a click.
+      var resolveStart;
+      window.covertrackStart = new Promise(function (r) { resolveStart = r; });
+
+      function openFinal() {
+        timers.forEach(clearTimeout);
+        cards.forEach(function (c) { c.classList.remove('play'); });
+        intro.classList.add('open');
+      }
+
+      var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduced) {
+        openFinal();
+      } else {
+        cards.forEach(function (card, i) {
+          timers.push(setTimeout(function () { card.classList.add('play'); }, 350 + i * 1650));
+        });
+        timers.push(setTimeout(openFinal, 350 + cards.length * 1650));
+      }
+      skip.addEventListener('click', openFinal);
+
+      function maybeHide() {
+        if (firstFrame && started) {
+          intro.classList.add('gone');
+          setTimeout(function () { intro.remove(); }, 800);
+        }
+      }
+      window.addEventListener('flutter-first-frame', function () { firstFrame = true; maybeHide(); });
+
+      function go(spot) {
+        started = true;
+        start.innerHTML = '<span class="spinner"></span>Opening the app';
+        resolveStart(spot);
+        maybeHide();
+        // Never leave the intro stuck over the app.
+        setTimeout(function () { firstFrame = true; maybeHide(); }, 30000);
+      }
+
+      function busy(label) {
+        start.disabled = true; noLoc.hidden = true;
+        start.innerHTML = '<span class="spinner"></span>' + label;
+      }
+
+      start.addEventListener('click', function () {
+        if (started) return;
+        if (!('geolocation' in navigator)) { busy('Opening the app'); go(null); return; }
+        busy('Finding your spot');
+        var settled = false;
+        function finish(spot) { if (!settled) { settled = true; go(spot); } }
+        // Don't keep the visitor waiting on a prompt nobody answers.
+        setTimeout(function () { finish(null); }, 15000);
+        navigator.geolocation.getCurrentPosition(
+          function (p) { finish({ lat: p.coords.latitude, lng: p.coords.longitude }); },
+          function () { finish(null); },
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+        );
+      });
+
+      noLoc.addEventListener('click', function () {
+        if (started) return;
+        busy('Opening the app');
+        go(null);
+      });
+    })();
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

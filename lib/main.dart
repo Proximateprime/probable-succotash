@@ -78,11 +78,15 @@ class CoverTrackApp extends StatefulWidget {
     required this.themeController,
     this.startSignedIn = false,
     this.startInPasswordReset = false,
+    this.initialRoute,
   }) : super(key: key);
 
   final ThemeController themeController;
   final bool startSignedIn;
   final bool startInPasswordReset;
+
+  /// Overrides the first screen. The web demo opens straight on '/home'.
+  final String? initialRoute;
 
   @override
   State<CoverTrackApp> createState() => _CoverTrackAppState();
@@ -115,6 +119,12 @@ class _CoverTrackAppState extends State<CoverTrackApp> {
 
   ThemeController get themeController => widget.themeController;
 
+  String get _startRoute =>
+      widget.initialRoute ??
+      (widget.startInPasswordReset
+          ? '/reset-password'
+          : (widget.startSignedIn ? '/home' : '/'));
+
   static final Map<String, WidgetBuilder> _routes = {
     '/': (context) => const LandingPage(),
     '/about': (context) => const AboutPage(),
@@ -144,9 +154,7 @@ class _CoverTrackAppState extends State<CoverTrackApp> {
           darkTheme: AppTheme.darkTheme(),
           themeMode: controller.themeMode,
           navigatorKey: _navigatorKey,
-          initialRoute: widget.startInPasswordReset
-              ? '/reset-password'
-              : (widget.startSignedIn ? '/home' : '/'),
+          initialRoute: _startRoute,
           routes: _routes,
           // Open only the start screen. The default would also push '/'
           // under '/home', so Back on the dashboard would show the landing page.
@@ -154,11 +162,12 @@ class _CoverTrackAppState extends State<CoverTrackApp> {
             // On the web an email link's address (for example
             // #access_token=...) arrives here as the route name, so fall
             // back to the start screen we worked out ourselves.
-            final initialRoute = widget.startInPasswordReset
-                ? '/reset-password'
-                : (_routes.containsKey(requestedRoute)
-                    ? requestedRoute
-                    : (widget.startSignedIn ? '/home' : '/'));
+            final initialRoute = widget.initialRoute ??
+                (widget.startInPasswordReset
+                    ? '/reset-password'
+                    : (_routes.containsKey(requestedRoute)
+                        ? requestedRoute
+                        : (widget.startSignedIn ? '/home' : '/')));
             final builder = _routes[initialRoute]!;
             return [
               MaterialPageRoute<void>(
