@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:logger/logger.dart';
 import '../models/user_model.dart';
 import '../models/property_model.dart';
 import '../models/session_model.dart';
+import '../constants/db_names.dart';
 
 class MapLimitCheckResult {
   const MapLimitCheckResult({
@@ -47,12 +49,32 @@ class SupabaseService {
   bool get isAuthenticated => currentUser != null;
 
   // AUTH
+  /// Where email links (confirm, reset) should send the user back to.
+  ///
+  /// On the web this is the page the app is served from, so links come back
+  /// to CoverTrack and not to the shared project's default site. Elsewhere
+  /// it is null and Supabase uses its default.
+  static String? authRedirectUrl([Uri? base]) {
+    if (base == null && !kIsWeb) return null;
+    final uri = base ?? Uri.base;
+    return Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path,
+    ).toString();
+  }
+
   Future<AuthResponse> signUp({
     required String email,
     required String password,
   }) async {
     try {
-      return await _client.auth.signUp(email: email, password: password);
+      return await _client.auth.signUp(
+        email: email,
+        password: password,
+        emailRedirectTo: authRedirectUrl(),
+      );
     } catch (e) {
       _logger.e('Sign up error: $e');
       rethrow;
@@ -78,7 +100,10 @@ class SupabaseService {
     required String email,
   }) async {
     try {
-      await _client.auth.resetPasswordForEmail(email);
+      await _client.auth.resetPasswordForEmail(
+        email,
+        redirectTo: authRedirectUrl(),
+      );
       _logger.i('Password reset email sent to: $email');
     } catch (e) {
       _logger.e('Reset password error: $e');
@@ -93,6 +118,7 @@ class SupabaseService {
       await _client.auth.resend(
         type: OtpType.signup,
         email: email,
+        emailRedirectTo: authRedirectUrl(),
       );
       _logger.i('Signup confirmation resent to: $email');
     } catch (e) {
@@ -115,7 +141,7 @@ class SupabaseService {
   Future<UserProfile?> fetchUserProfile(String userId) async {
     try {
       final response =
-          await _client.from('profiles').select().eq('id', userId).single();
+          await _client.from(DbNames.profiles).select().eq('id', userId).single();
       return UserProfile.fromJson(response);
     } catch (e) {
       _logger.e('Fetch user profile error: $e');
@@ -133,7 +159,7 @@ class SupabaseService {
     required String email,
   }) async {
     try {
-      await _client.from('profiles').insert({
+      await _client.from(DbNames.profiles).insert({
         'id': userId,
         'email': email,
         'role': 'hobbyist',
@@ -182,7 +208,7 @@ class SupabaseService {
     try {
       // Try RPC first (most atomic and efficient)
       try {
-        await _client.rpc('increment_active_maps', params: {'user_id': userId});
+        await _client.rpc(DbNames.incrementActiveMaps, params: {'user_id': userId});
         _logger.i('Active maps count incremented via RPC for user: $userId');
         return;
       } catch (rpcError) {
@@ -191,7 +217,7 @@ class SupabaseService {
 
       // Fallback: Fetch current value, increment, and update
       final current = await _client
-          .from('profiles')
+          .from(DbNames.profiles)
           .select('active_maps_count')
           .eq('id', userId)
           .single();
@@ -200,7 +226,7 @@ class SupabaseService {
           ((current['active_maps_count'] as num?) ?? 0).toInt() + 1;
 
       await _client
-          .from('profiles')
+          .from(DbNames.profiles)
           .update({'active_maps_count': newCount}).eq('id', userId);
 
       _logger.i(
@@ -214,7 +240,7 @@ class SupabaseService {
   Future<List<UserProfile>> fetchAllUsers() async {
     try {
       final response = await _client
-          .from('profiles')
+          .from(DbNames.profiles)
           .select()
           .order('email', ascending: true);
 
@@ -231,7 +257,7 @@ class SupabaseService {
   Future<List<UserProfile>> fetchAssignableWorkers() async {
     try {
       final response = await _client
-          .from('profiles')
+          .from(DbNames.profiles)
           .select()
           .eq('role', 'worker')
           .order('email', ascending: true);
@@ -261,7 +287,7 @@ class SupabaseService {
         payload['role'] = role;
       }
 
-      await _client.from('profiles').update(payload).eq('id', currentUserId!);
+      await _client.from(DbNames.profiles).update(payload).eq('id', currentUserId!);
       _logger.i('Updated current user tier to: $normalizedTier (role: $role)');
     } catch (e) {
       _logger.e('Update current user tier error: $e');
@@ -275,7 +301,7 @@ class SupabaseService {
     }
 
     try {
-      await _client.from('profiles').update({
+      await _client.from(DbNames.profiles).update({
         'overlap_threshold': threshold,
       }).eq('id', currentUserId!);
       _logger.i('Updated overlap threshold to: $threshold');
@@ -292,7 +318,7 @@ class SupabaseService {
     }
 
     try {
-      await _client.from('profiles').update({
+      await _client.from(DbNames.profiles).update({
         'first_login': false,
         'has_seen_onboarding': false,
       }).eq('id', currentUserId!);
@@ -309,7 +335,7 @@ class SupabaseService {
     }
 
     try {
-      await _client.from('profiles').update({
+      await _client.from(DbNames.profiles).update({
         'has_seen_onboarding': shouldShow,
       }).eq('id', currentUserId!);
       _logger.i('Updated has_seen_onboarding to: $shouldShow');
@@ -325,7 +351,7 @@ class SupabaseService {
     try {
       if (userRole == 'corporate_admin') {
         final response =
-            await _client.from('properties').select().eq('owner_id', userId);
+            await _client.from(DbNames.properties).select().eq('owner_id', userId);
         return (response as List)
             .map((p) => Property.fromJson(p as Map<String, dynamic>))
             .toList();
@@ -333,7 +359,7 @@ class SupabaseService {
         // Workers only see properties assigned to them.
         try {
           final response = await _client
-              .from('properties')
+              .from(DbNames.properties)
               .select()
               .contains('assigned_to', [userId]);
 
@@ -341,7 +367,7 @@ class SupabaseService {
               .map((p) => Property.fromJson(p as Map<String, dynamic>))
               .toList();
         } catch (_) {
-          final response = await _client.from('properties').select();
+          final response = await _client.from(DbNames.properties).select();
           return (response as List)
               .map((p) => Property.fromJson(p as Map<String, dynamic>))
               .where((p) => p.assignedTo.contains(userId))
@@ -350,7 +376,7 @@ class SupabaseService {
       } else {
         // Hobby/Solo/Large Land users see their own properties.
         final response =
-            await _client.from('properties').select().eq('owner_id', userId);
+            await _client.from(DbNames.properties).select().eq('owner_id', userId);
         return (response as List)
             .map((p) => Property.fromJson(p as Map<String, dynamic>))
             .toList();
@@ -367,13 +393,13 @@ class SupabaseService {
 
     try {
       final mappedProperties = await _client
-          .from('properties')
+          .from(DbNames.properties)
           .select('id')
           .eq('owner_id', currentUserId!);
 
       final propertyCount = (mappedProperties as List).length;
 
-      await _client.from('profiles').update(
+      await _client.from(DbNames.profiles).update(
           {'active_maps_count': propertyCount}).eq('id', currentUserId!);
 
       return propertyCount;
@@ -397,8 +423,7 @@ class SupabaseService {
     }
 
     try {
-      final response = await _client.rpc(
-        'check_user_can_add_map',
+      final response = await _client.rpc(DbNames.checkUserCanAddMap,
         params: {'user_id': effectiveUserId},
       );
       final parsed = _parseMapLimitRpcResponse(response);
@@ -410,7 +435,7 @@ class SupabaseService {
     } catch (e) {
       if (effectiveUserId == currentUserId) {
         try {
-          final legacyResponse = await _client.rpc('check_map_limit');
+          final legacyResponse = await _client.rpc(DbNames.checkMapLimit);
           final parsed = _parseMapLimitRpcResponse(legacyResponse);
           if (parsed != null) {
             _logMapLimitSnapshot(parsed);
@@ -429,7 +454,7 @@ class SupabaseService {
       }
 
       final propertyRows = await _client
-          .from('properties')
+          .from(DbNames.properties)
           .select('id')
           .eq('owner_id', effectiveUserId);
 
@@ -440,7 +465,7 @@ class SupabaseService {
 
       if (effectiveUserId == currentUserId) {
         await _client
-            .from('profiles')
+            .from(DbNames.profiles)
             .update({'active_maps_count': currentCount}).eq('id', effectiveUserId);
       }
 
@@ -510,7 +535,7 @@ class SupabaseService {
   Future<Property?> fetchProperty(String propertyId) async {
     try {
       final response = await _client
-          .from('properties')
+          .from(DbNames.properties)
           .select()
           .eq('id', propertyId)
           .single();
@@ -552,7 +577,7 @@ class SupabaseService {
 
     try {
       final response =
-          await _client.from('properties').insert(payload).select();
+          await _client.from(DbNames.properties).insert(payload).select();
       _logger.i('Property created');
       await syncCurrentUserActiveMapsCount();
       return response[0]['id'] as String;
@@ -564,7 +589,7 @@ class SupabaseService {
         final retryPayload = Map<String, dynamic>.from(payload);
         retryPayload.remove('address');
         final response =
-            await _client.from('properties').insert(retryPayload).select();
+            await _client.from(DbNames.properties).insert(retryPayload).select();
         _logger.i('Property created without address column');
         await syncCurrentUserActiveMapsCount();
         return response[0]['id'] as String;
@@ -578,7 +603,7 @@ class SupabaseService {
   Future<void> updateProperty(
       String propertyId, Map<String, dynamic> data) async {
     try {
-      await _client.from('properties').update(data).eq('id', propertyId);
+      await _client.from(DbNames.properties).update(data).eq('id', propertyId);
       _logger.i('Property updated: $propertyId');
     } catch (e) {
       _logger.e('Update property error: $e');
@@ -589,7 +614,7 @@ class SupabaseService {
   /// Delete a property and sync active maps count.
   Future<void> deleteProperty(String propertyId) async {
     try {
-      await _client.from('properties').delete().eq('id', propertyId);
+      await _client.from(DbNames.properties).delete().eq('id', propertyId);
       _logger.i('Property deleted: $propertyId');
       await syncCurrentUserActiveMapsCount();
     } catch (e) {
@@ -604,7 +629,7 @@ class SupabaseService {
     required List<String> assignedTo,
   }) async {
     try {
-      await _client.from('properties').update({
+      await _client.from(DbNames.properties).update({
         'assigned_to': assignedTo,
       }).eq('id', propertyId);
       _logger.i(
@@ -621,7 +646,7 @@ class SupabaseService {
     required List<Map<String, dynamic>> zones,
   }) async {
     try {
-      await _client.from('properties').update({
+      await _client.from(DbNames.properties).update({
         'exclusion_zones': zones,
       }).eq('id', propertyId);
       _logger.i('Exclusion zones updated: $propertyId (${zones.length} zones)');
@@ -637,7 +662,7 @@ class SupabaseService {
     required Map<String, dynamic>? outerBoundary,
   }) async {
     try {
-      await _client.from('properties').update({
+      await _client.from(DbNames.properties).update({
         'outer_boundary': outerBoundary,
       }).eq('id', propertyId);
       _logger.i('Outer boundary updated: $propertyId');
@@ -653,7 +678,7 @@ class SupabaseService {
     required Map<String, dynamic>? recommendedPath,
   }) async {
     try {
-      await _client.from('properties').update({
+      await _client.from(DbNames.properties).update({
         'recommended_path': recommendedPath,
       }).eq('id', propertyId);
       _logger.i('Recommended path updated: $propertyId');
@@ -710,7 +735,7 @@ class SupabaseService {
 
     try {
       final response =
-          await _client.from('tracking_sessions').insert(fullPayload).select();
+          await _client.from(DbNames.trackingSessions).insert(fullPayload).select();
 
       _logger.i('Tracking session created');
       return response[0]['id'] as String;
@@ -723,7 +748,7 @@ class SupabaseService {
       if (likelySchemaMismatch) {
         try {
           final response = await _client
-              .from('tracking_sessions')
+              .from(DbNames.trackingSessions)
               .insert(fallbackPayload)
               .select();
           _logger.w(
@@ -743,7 +768,7 @@ class SupabaseService {
   Future<TrackingSession?> fetchTrackingSession(String sessionId) async {
     try {
       final response = await _client
-          .from('tracking_sessions')
+          .from(DbNames.trackingSessions)
           .select()
           .eq('id', sessionId)
           .single();
@@ -757,7 +782,7 @@ class SupabaseService {
   Future<List<TrackingSession>> fetchPropertySessions(String propertyId) async {
     try {
       final response = await _client
-          .from('tracking_sessions')
+          .from(DbNames.trackingSessions)
           .select()
           .eq('property_id', propertyId)
           .order('start_time', ascending: false);
@@ -774,7 +799,7 @@ class SupabaseService {
   Future<double?> fetchLatestPropertySwathWidthFeet(String propertyId) async {
     try {
       final response = await _client
-          .from('tracking_sessions')
+          .from(DbNames.trackingSessions)
           .select('swath_width_feet')
           .eq('property_id', propertyId)
           .not('swath_width_feet', 'is', null)
@@ -815,7 +840,7 @@ class SupabaseService {
       }
 
       await _client
-          .from('tracking_sessions')
+          .from(DbNames.trackingSessions)
           .update(payload)
           .eq('id', sessionId);
       _logger.i('Tracking session completed: $sessionId');
@@ -830,7 +855,7 @@ class SupabaseService {
     required String rawGnssData,
   }) async {
     try {
-      await _client.from('tracking_sessions').update({
+      await _client.from(DbNames.trackingSessions).update({
         'raw_gnss_data': rawGnssData,
       }).eq('id', sessionId);
       _logger.i('Session raw GNSS data updated: $sessionId');
@@ -846,7 +871,7 @@ class SupabaseService {
     required String proofPdfUrl,
   }) async {
     try {
-      await _client.from('tracking_sessions').update({
+      await _client.from(DbNames.trackingSessions).update({
         'proof_pdf_url': proofPdfUrl,
       }).eq('id', sessionId);
       _logger.i('Session proof PDF URL updated: $sessionId');
@@ -859,7 +884,7 @@ class SupabaseService {
   Future<void> updateSessionPaths(
       String sessionId, List<TrackingPath> paths) async {
     try {
-      await _client.from('tracking_sessions').update({
+      await _client.from(DbNames.trackingSessions).update({
         'paths': paths.map((p) => p.toJson()).toList(),
       }).eq('id', sessionId);
     } catch (e) {
@@ -873,7 +898,7 @@ class SupabaseService {
     required Map<String, dynamic> checklistData,
   }) async {
     try {
-      await _client.from('tracking_sessions').update({
+      await _client.from(DbNames.trackingSessions).update({
         'checklist_data': checklistData,
       }).eq('id', sessionId);
       _logger.i('Session checklist updated: $sessionId');
@@ -893,7 +918,7 @@ class SupabaseService {
   }) async {
     try {
       final response = await _client
-          .from('tracking_sessions')
+          .from(DbNames.trackingSessions)
           .select()
           .eq('user_id', userId)
           .gte('start_time', dateFrom.toIso8601String())
@@ -918,7 +943,7 @@ class SupabaseService {
     try {
       // First, get all properties owned by this admin
       final properties =
-          await _client.from('properties').select().eq('owner_id', adminId);
+          await _client.from(DbNames.properties).select().eq('owner_id', adminId);
 
       if (properties.isEmpty) return {};
 
@@ -932,7 +957,7 @@ class SupabaseService {
         for (final workerId in assignedTo) {
           try {
             final sessions = await _client
-                .from('tracking_sessions')
+                .from(DbNames.trackingSessions)
                 .select()
                 .eq('user_id', workerId)
                 .eq('property_id', prop['id'])
@@ -968,7 +993,7 @@ class SupabaseService {
     try {
       // Get all properties owned by admin
       final properties = await _client
-          .from('properties')
+          .from(DbNames.properties)
           .select('assigned_to')
           .eq('owner_id', adminId);
 
@@ -982,7 +1007,7 @@ class SupabaseService {
 
       // Fetch profiles for these workers
       final profiles = await _client
-          .from('profiles')
+          .from(DbNames.profiles)
           .select()
           .inFilter('id', workerIds.toList());
 
@@ -999,7 +1024,7 @@ class SupabaseService {
   Future<int> fetchMapsCount(String adminId) async {
     try {
       final response =
-          await _client.from('properties').select('id').eq('owner_id', adminId);
+          await _client.from(DbNames.properties).select('id').eq('owner_id', adminId);
 
       return (response as List).length;
     } catch (e) {

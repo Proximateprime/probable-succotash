@@ -1,6 +1,16 @@
 ﻿class AppConstants {
-  static const String supabaseUrl = 'https://spucayasxeedutdpcrqg.supabase.co';
-  static const String supabaseAnonKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNwdWNheWFzeGVlZHV0ZHBjcnFnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM2OTY1MjEsImV4cCI6MjA4OTI3MjUyMX0.DS4Dhure8b0KLsBBsR5Ng3rMzyUXOlmxCd7vNhpuico';
+  // CoverTrack's backend lives in the shared jarvis-apps Supabase project.
+  // Override either value at build time with
+  // --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...
+  static const String supabaseUrl = String.fromEnvironment(
+    'SUPABASE_URL',
+    defaultValue: 'https://grfzonxwnqzzjshmsinc.supabase.co',
+  );
+  // Publishable (client) key: safe to ship in the app, access is limited by RLS.
+  static const String supabaseAnonKey = String.fromEnvironment(
+    'SUPABASE_ANON_KEY',
+    defaultValue: 'sb_publishable_RpMuu4BOUBZ-YJWNhsboBA_aDVmahNe',
+  );
   // Stripe publishable key — get from stripe.com/dashboard > Developers > API keys
   // Use pk_test_... for testing, pk_live_... for production
   static const String stripePublishableKey = 'pk_test_REPLACE_WITH_YOUR_KEY';

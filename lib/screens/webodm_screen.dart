@@ -11,6 +11,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/map_import_validator.dart';
+import '../constants/db_names.dart';
 
 final _webodmLog = Logger();
 
@@ -157,11 +158,11 @@ class _WebODMScreenState extends State<WebODMScreen> {
 
         try {
           await supabase.client.storage
-              .from('orthomosaics')
+              .from(DbNames.orthomosaicsBucket)
               .uploadBinary(storagePath, orthoBytes);
 
           orthomosaicUrl = supabase.client.storage
-              .from('orthomosaics')
+              .from(DbNames.orthomosaicsBucket)
               .getPublicUrl(storagePath);
         } catch (e) {
           orthomosaicWarning =

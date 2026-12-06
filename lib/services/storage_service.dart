@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../constants/db_names.dart';
 
 class StorageService {
   final supabase = Supabase.instance.client;
@@ -19,12 +20,12 @@ class StorageService {
 
       _logger.i('Uploading PDF: $path (${pdfBytes.length} bytes)');
 
-      await supabase.storage.from('proof-pdfs').uploadBinary(path, pdfBytes);
+      await supabase.storage.from(DbNames.proofPdfsBucket).uploadBinary(path, pdfBytes);
 
       _logger.i('PDF uploaded successfully: $fileName');
 
       final signedUrl =
-          await supabase.storage.from('proof-pdfs').createSignedUrl(path, 86400);
+          await supabase.storage.from(DbNames.proofPdfsBucket).createSignedUrl(path, 86400);
 
       _logger.i('Signed URL created for: $fileName (valid 24 hours)');
       return signedUrl;
@@ -50,9 +51,9 @@ class StorageService {
           'session_photo_${propertyId}_${sessionId}_${DateTime.now().millisecondsSinceEpoch}.$ext';
       final path = 'session-photos/$fileName';
 
-      await supabase.storage.from('proof-pdfs').uploadBinary(path, imageBytes);
+      await supabase.storage.from(DbNames.proofPdfsBucket).uploadBinary(path, imageBytes);
       final signedUrl =
-          await supabase.storage.from('proof-pdfs').createSignedUrl(path, 604800);
+          await supabase.storage.from(DbNames.proofPdfsBucket).createSignedUrl(path, 604800);
       return signedUrl;
     } catch (e) {
       _logger.e('Session photo upload error: $e');
