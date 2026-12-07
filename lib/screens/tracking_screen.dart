@@ -3484,15 +3484,13 @@ class _TrackingScreenState extends State<TrackingScreen>
 
 
   Widget _buildCancelJobButton() {
-    const label = 'Cancel Job';
-
     return FloatingActionButton.extended(
       heroTag: 'cancel_job_btn',
       onPressed: (_isSessionEnded || _isSaving) ? null : _onCancelJobPressed,
       backgroundColor: const Color(0xCCD32F2F),
       foregroundColor: Colors.white,
       icon: const Icon(Icons.cancel_outlined),
-      label: Text(label),
+      label: const Text('Cancel Job'),
     );
   }
 

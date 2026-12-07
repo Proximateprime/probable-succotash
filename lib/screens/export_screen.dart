@@ -530,13 +530,13 @@ class _ExportScreenState extends State<ExportScreen> {
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Text(
-                    'Covered all intended bare soil: ${_yesNo(checklist?['covered_bare_soil'])}',
+                    'Covered all intended bare soil: ${_yesNo(checklist['covered_bare_soil'])}',
                   ),
                   pw.Text(
-                    'Avoided all green areas: ${_yesNo(checklist?['avoided_green_areas'])}',
+                    'Avoided all green areas: ${_yesNo(checklist['avoided_green_areas'])}',
                   ),
                   pw.Text(
-                    'No product left in tank: ${_yesNo(checklist?['no_product_left'])}',
+                    'No product left in tank: ${_yesNo(checklist['no_product_left'])}',
                   ),
                   if (checklistNotes.isNotEmpty)
                     pw.Text('Notes: $checklistNotes'),

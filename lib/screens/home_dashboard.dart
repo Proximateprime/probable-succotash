@@ -537,11 +537,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     _persistInteractionPrefs();
                   },
                 ),
-                ListTile(
+                const ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.screen_lock_portrait_outlined),
-                  title: const Text('Screen stays on during jobs.'),
-                  subtitle: const Text(
+                  leading: Icon(Icons.screen_lock_portrait_outlined),
+                  title: Text('Screen stays on during jobs.'),
+                  subtitle: Text(
                       'CoverTrack keeps your display awake while tracking.'),
                 ),
                 const SizedBox(height: 4),
@@ -1274,7 +1274,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         return false;
       }
     }
-    if (limit == null || !mounted) return false;
+    if (!mounted) return false;
     await _showMapLimitUpgradeDialog(limit);
     return false;
   }
