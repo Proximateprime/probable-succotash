@@ -876,9 +876,16 @@ class SupabaseService {
     required String proofPdfUrl,
   }) async {
     try {
-      await _client.from(DbNames.trackingSessions).update({
-        'proof_pdf_url': proofPdfUrl,
-      }).eq('id', sessionId);
+      final rows = await _client
+          .from(DbNames.trackingSessions)
+          .update({'proof_pdf_url': proofPdfUrl})
+          .eq('id', sessionId)
+          .select('id');
+      // No row changed means the job isn't saved to this account (not
+      // synced yet, or not this user's): don't report the PDF as saved.
+      if ((rows as List).isEmpty) {
+        throw Exception("This job isn't saved to your account yet.");
+      }
       _logger.i('Session proof PDF URL updated: $sessionId');
     } catch (e) {
       _logger.e('Update session proof PDF URL error: $e');
