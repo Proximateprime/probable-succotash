@@ -154,29 +154,33 @@ class AboutPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 22),
-          Row(
-            children: [
-              Expanded(
-                child: _heroMetric(
-                  label: 'Coverage',
-                  value: 'Live map',
+          // IntrinsicHeight + stretch keeps the three tiles the same height.
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _heroMetric(
+                    label: 'Coverage',
+                    value: 'Live map',
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _heroMetric(
-                  label: 'Proof',
-                  value: 'PDF + Map',
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _heroMetric(
+                    label: 'Proof',
+                    value: 'PDF + Map',
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _heroMetric(
-                  label: 'Setup',
-                  value: 'Your phone',
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _heroMetric(
+                    label: 'Setup',
+                    value: 'Your phone',
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -185,7 +189,7 @@ class AboutPage extends StatelessWidget {
 
   Widget _heroMetric({required String label, required String value}) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(18),
@@ -198,16 +202,22 @@ class AboutPage extends StatelessWidget {
             value,
             style: GoogleFonts.roboto(
               color: Colors.white,
-              fontSize: 18,
+              fontSize: 17,
               fontWeight: FontWeight.w800,
             ),
           ),
           const SizedBox(height: 4),
-          Text(
-            label,
-            style: GoogleFonts.roboto(
-              color: Colors.white70,
-              fontWeight: FontWeight.w500,
+          // One line, shrunk to fit, so a narrow tile never splits the word.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: GoogleFonts.roboto(
+                color: Colors.white70,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
         ],

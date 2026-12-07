@@ -270,8 +270,13 @@ class _LoginScreenState extends State<LoginScreen> {
                       controller: _passwordController,
                       decoration: InputDecoration(
                         labelText: 'Password',
+                        helperText:
+                            _isSignUp ? 'At least 6 characters' : null,
                         prefixIcon: const Icon(Icons.lock),
                         suffixIcon: IconButton(
+                          tooltip: _passwordVisible
+                              ? 'Hide password'
+                              : 'Show password',
                           icon: Icon(
                             _passwordVisible
                                 ? Icons.visibility
@@ -294,13 +299,15 @@ class _LoginScreenState extends State<LoginScreen> {
                   ],
                 ),
               ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: _isLoading ? null : _handleForgotPassword,
-                  child: const Text('Forgot password?'),
+              // A new account has no password to forget yet.
+              if (!_isSignUp)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _isLoading ? null : _handleForgotPassword,
+                    child: const Text('Forgot password?'),
+                  ),
                 ),
-              ),
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
