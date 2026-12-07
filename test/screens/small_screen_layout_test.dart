@@ -17,6 +17,7 @@ import 'package:covertrack/screens/onboarding_screen.dart';
 import 'package:covertrack/screens/plan_selection_screen.dart';
 import 'package:covertrack/screens/property_detail_screen.dart';
 import 'package:covertrack/screens/team_overview_screen.dart';
+import 'package:covertrack/screens/walk_boundary_setup.dart';
 import 'package:covertrack/services/map_service.dart';
 import 'package:covertrack/services/payment_service.dart';
 import 'package:covertrack/services/supabase_service.dart';
@@ -61,6 +62,10 @@ void main() {
     'analytics': () => const AnalyticsScreen(),
     'team overview': () => const TeamOverviewScreen(),
     'property detail': () => PropertyDetailScreen(property: sampleProperty),
+    'boundary chooser': () => WalkBoundarySetupScreen(
+          property: sampleProperty,
+          onSaved: () async {},
+        ),
     'job summary': () => const JobSummaryScreen(
           propertyName: 'Sample Park North Field With A Long Name',
           propertyId: 'sample-1',

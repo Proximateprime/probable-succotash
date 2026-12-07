@@ -136,7 +136,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           Text(
-            'Precise Coverage Tracking and Proof, Built for Pros',
+            'Precise coverage tracking and proof, built for pros',
             style: GoogleFonts.roboto(
               fontSize: 32,
               fontWeight: FontWeight.w800,
@@ -233,7 +233,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.warning_amber_rounded,
-            title: 'The Problem',
+            title: 'The problem',
           ),
           const SizedBox(height: 14),
           Text(
@@ -254,7 +254,7 @@ class AboutPage extends StatelessWidget {
     final items = [
       const _SolutionItem(
         icon: Icons.map_outlined,
-        title: 'Set up a property map once, then track coverage live with GPS and your swath width',
+        title: 'Set up a property map once, then track coverage live with GPS and your spray width',
       ),
       const _SolutionItem(
         icon: Icons.visibility_outlined,
@@ -281,7 +281,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.verified_outlined,
-            title: 'What CoverTrack Does',
+            title: 'What CoverTrack does',
           ),
           const SizedBox(height: 16),
           LayoutBuilder(
@@ -366,7 +366,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.groups_outlined,
-            title: 'Who It\'s For',
+            title: 'Who it\'s for',
           ),
           const SizedBox(height: 14),
           Text(
@@ -394,7 +394,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.rocket_launch_outlined,
-            title: 'Free During Beta',
+            title: 'Free during beta',
           ),
           const SizedBox(height: 14),
           Container(
@@ -458,7 +458,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           AppPrimaryButton(
-            label: isAuthenticated ? 'Choose a Plan' : 'Get Started Free',
+            label: isAuthenticated ? 'Choose a plan' : 'Get started free',
             icon: Icons.arrow_forward,
             onPressed: () {
               if (isAuthenticated) {
@@ -492,7 +492,7 @@ class AboutPage extends StatelessWidget {
                   );
                 },
                 icon: Icon(Icons.login, color: colorScheme.onSurface),
-                label: const Text('Sign In'),
+                label: const Text('Sign in'),
               ),
             ),
           ],
@@ -510,7 +510,7 @@ class AboutPage extends StatelessWidget {
               },
               icon: Icon(Icons.bug_report_outlined, color: colorScheme.error),
               label: Text(
-                'Report a Bug',
+                'Report a bug',
                 style: TextStyle(color: colorScheme.error),
               ),
             ),
@@ -530,7 +530,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.support_agent_outlined,
-            title: 'Support & Info',
+            title: 'Support and info',
           ),
           const SizedBox(height: 16),
           Text(

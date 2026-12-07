@@ -239,7 +239,7 @@ class WeatherService {
       throw Exception('Incomplete current weather payload');
     }
 
-    final rainChance = _rainChanceForCurrentHour(data, time);
+    final rainChance = rainChanceForCurrentHour(data, time);
 
     return WeatherSnapshot(
       temperatureF: temp.toDouble(),
@@ -251,7 +251,12 @@ class WeatherService {
     );
   }
 
-  int _rainChanceForCurrentHour(
+  /// Rain chance for the hour that holds [currentTime].
+  ///
+  /// The current reading is stamped to the quarter hour ("2026-06-01T14:15")
+  /// while the hourly forecast is on the hour ("2026-06-01T14:00"), so match
+  /// on the date and hour only.
+  static int rainChanceForCurrentHour(
       Map<String, dynamic> data, String? currentTime) {
     final hourly = data['hourly'];
     if (hourly is! Map) return 0;
@@ -263,9 +268,10 @@ class WeatherService {
     }
 
     var index = 0;
-    if (currentTime != null) {
-      final found =
-          times.indexWhere((entry) => entry?.toString() == currentTime);
+    if (currentTime != null && currentTime.length >= 13) {
+      final hour = currentTime.substring(0, 13);
+      final found = times
+          .indexWhere((entry) => entry?.toString().startsWith(hour) ?? false);
       if (found >= 0) {
         index = found;
       }

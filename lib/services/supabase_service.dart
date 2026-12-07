@@ -22,6 +22,13 @@ class MapLimitCheckResult {
   final String message;
 }
 
+/// What to tell someone whose plan has no maps left.
+String mapLimitReachedMessage(int activeCount, int maxMaps) {
+  final used = maxMaps < 0 ? '$activeCount' : '$activeCount of $maxMaps';
+  return "You're using $used maps on your plan. "
+      'Upgrade to add more properties.';
+}
+
 class SupabaseService {
   static final SupabaseService _instance = SupabaseService._internal();
 
@@ -452,7 +459,7 @@ class SupabaseService {
         tier: UserProfile.normalizeTierValue(profile.tier),
         message: allowed
             ? 'Map available ($currentCount/$limitLabel).'
-            : 'Max maps reached for your tier - upgrade?',
+            : mapLimitReachedMessage(currentCount, max),
       );
       _logMapLimitSnapshot(result);
       return result;
@@ -499,7 +506,7 @@ class SupabaseService {
       message: row['message']?.toString() ??
           (allowed
               ? 'Map available ($activeCount/$limitLabel).'
-              : 'Max maps reached for your tier - upgrade?'),
+              : mapLimitReachedMessage(activeCount, maxMaps)),
     );
   }
 
@@ -537,8 +544,7 @@ class SupabaseService {
 
     final limit = await checkCurrentUserMapLimit();
     if (!limit.allowed) {
-      throw Exception(
-          'Max maps reached - upgrade? (${limit.activeCount}/${limit.maxMaps})');
+      throw Exception(mapLimitReachedMessage(limit.activeCount, limit.maxMaps));
     }
 
     final payload = {

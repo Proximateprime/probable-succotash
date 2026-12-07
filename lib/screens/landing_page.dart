@@ -179,7 +179,7 @@ class LandingPage extends StatelessWidget {
               .slideY(begin: 0.12, end: 0, duration: 360.ms),
           const SizedBox(height: 18),
           Text(
-            'Never Miss a Spot Again',
+            'Never miss a spot again',
             style: GoogleFonts.roboto(
               fontSize: 38,
               fontWeight: FontWeight.w800,
@@ -237,7 +237,7 @@ class LandingPage extends StatelessWidget {
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              'Live GPS Coverage Tracking',
+                              'Live GPS coverage tracking',
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.roboto(
                                 color: Colors.white,
@@ -270,7 +270,7 @@ class LandingPage extends StatelessWidget {
           LayoutBuilder(
             builder: (context, constraints) {
               final signInButton = LandingCtaButton(
-                label: 'Sign In',
+                label: 'Sign in',
                 icon: Icons.login,
                 filled: false,
                 onPressed: () {
@@ -283,7 +283,7 @@ class LandingPage extends StatelessWidget {
                 },
               );
               final primaryButton = LandingCtaButton(
-                label: _isAuthenticated ? 'Open Dashboard' : 'Join Beta Free',
+                label: _isAuthenticated ? 'Open dashboard' : 'Join beta free',
                 icon: _isAuthenticated
                     ? Icons.dashboard_outlined
                     : Icons.arrow_forward,
@@ -367,7 +367,7 @@ class LandingPage extends StatelessWidget {
     return _buildResponsiveSection(
       context,
       title: const LandingSectionTitle(
-        eyebrow: 'The Cost of Guesswork',
+        eyebrow: 'The cost of guesswork',
         title:
             'Misses, overlaps, callbacks, and weak proof all cut into margin.',
         subtitle:
@@ -383,7 +383,7 @@ class LandingPage extends StatelessWidget {
         icon: Icons.map_outlined,
         title: 'Import your drone map once',
         subtitle:
-            'Track live with phone GPS plus swath width across the real property layout.',
+            'Track live with phone GPS and your spray width across the real property layout.',
         delayIndex: 1,
       ),
       LandingInfoCard(
@@ -412,7 +412,7 @@ class LandingPage extends StatelessWidget {
     return _buildResponsiveSection(
       context,
       title: const LandingSectionTitle(
-        eyebrow: 'The Fix',
+        eyebrow: 'The fix',
         title:
             'One workflow that turns field execution into visible, defendable proof.',
         subtitle:
@@ -544,7 +544,7 @@ class LandingPage extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            'Join the Free Beta',
+            'Join the free beta',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
               fontSize: 28,
@@ -563,7 +563,7 @@ class LandingPage extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           LandingCtaButton(
-            label: _isAuthenticated ? 'Open Dashboard' : 'Join Beta Free',
+            label: _isAuthenticated ? 'Open dashboard' : 'Join beta free',
             icon: _isAuthenticated
                 ? Icons.dashboard_outlined
                 : Icons.arrow_forward,

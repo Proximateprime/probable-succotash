@@ -83,4 +83,12 @@ void main() {
         SessionStats.rangeStart(6, now: DateTime(2026, 5, 10, 15, 42));
     expect(start, DateTime(2026, 5, 4));
   });
+
+  test('last 30 days starts at midnight even across a clock change', () {
+    // US clocks go forward on 8 March 2026, inside this range.
+    final start =
+        SessionStats.rangeStart(29, now: DateTime(2026, 3, 15, 14, 30));
+    expect(start, DateTime(2026, 2, 14));
+    expect(start.hour, 0);
+  });
 }

@@ -584,12 +584,12 @@ class _ExportScreenState extends State<ExportScreen> {
               ],
             ],
             pw.SizedBox(height: 20),
-            pw.Text('Exclusion Zones', style: heading),
+            pw.Text('No-spray zones', style: heading),
             pw.SizedBox(height: 8),
             if (!propertyLoaded)
-              pw.Text("Couldn't load the exclusion zones for this property.")
+              pw.Text("Couldn't load the no-spray zones for this property.")
             else if (exclusionZoneInfos.isEmpty)
-              pw.Text('No exclusion zones recorded.')
+              pw.Text('None recorded.')
             else
               pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
