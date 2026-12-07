@@ -13,6 +13,9 @@ class UserProfile {
   final DateTime createdAt;
   final bool firstLogin; // Legacy flag
   final bool hasSeenOnboarding; // True means show onboarding popup
+  /// The company admin whose crew this worker is in (migration 025). Read
+  /// only: it changes through a join code, never from the app.
+  final String? companyAdminId;
 
   UserProfile({
     required this.id,
@@ -25,6 +28,7 @@ class UserProfile {
     required this.createdAt,
     this.firstLogin = true,
     this.hasSeenOnboarding = true,
+    this.companyAdminId,
   });
 
   static String normalizeTierValue(String rawTier) {
@@ -123,6 +127,7 @@ class UserProfile {
           json['created_at'] as String? ?? DateTime.now().toIso8601String()),
       firstLogin: json['first_login'] as bool? ?? true,
       hasSeenOnboarding: json['has_seen_onboarding'] as bool? ?? true,
+      companyAdminId: json['company_admin_id']?.toString(),
     );
   }
 }

@@ -969,7 +969,9 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                 MaterialPageRoute(
                   builder: (_) => PlanSelectionScreen(onPlanSelected: _loadData),
                 ),
-              );
+              ).then((_) {
+                if (mounted) _loadData();
+              });
             },
             child: const Text('Upgrade'),
           ),
@@ -1238,8 +1240,10 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (sheetContext, setModalState) {
+            final adminId = SupabaseService().currentUserId;
             final availableToAdd = knownWorkers
                 .where((w) => !selectedWorkerIds.contains(w.id))
+                .where((w) => SupabaseService.isOwnCrew(w, adminId))
                 .toList();
             if (workerToAdd != null &&
                 !availableToAdd.any((w) => w.id == workerToAdd)) {
