@@ -54,6 +54,9 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   double? _currentAccuracy;
 
   List<LatLng> _outerBoundary = [];
+  // True once the outer boundary is walked again here. Until then the saved
+  // boundary is kept as is, with its properties (raw coordinates, buffer).
+  bool _outerBoundaryRewalked = false;
   final List<_WalkSpecialZone> _specialZones = [];
   final List<_WalkExclusionZone> _exclusionZones = [];
   final List<LatLng> _activeTrail = [];
@@ -689,6 +692,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       switch (_activeWalkType!) {
         case WalkSegmentType.outer:
           _outerBoundary = closed;
+          _outerBoundaryRewalked = true;
           _step = BoundarySetupStep.zones;
           break;
         case WalkSegmentType.fullZone:
@@ -1180,7 +1184,12 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     try {
       setState(() => _isSaving = true);
 
-      final outerBoundaryJson = _toGeoJsonPolygon(_outerBoundary);
+      // Keep the stored boundary (and its raw_coordinates / buffer_feet
+      // properties) unless it was walked again in this session.
+      final existingOuter = widget.property.outerBoundary;
+      final outerBoundaryJson = !_outerBoundaryRewalked && existingOuter != null
+          ? Map<String, dynamic>.from(existingOuter)
+          : _toGeoJsonPolygon(_outerBoundary);
       final specialZonesJson = <Map<String, dynamic>>[];
       final exclusionJson = <Map<String, dynamic>>[];
 

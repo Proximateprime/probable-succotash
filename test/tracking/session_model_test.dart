@@ -22,7 +22,7 @@ void main() {
       expect(restored.latitude, original.latitude);
       expect(restored.longitude, original.longitude);
       expect(restored.accuracy, original.accuracy);
-      expect(restored.timestamp, original.timestamp);
+      expect(restored.timestamp.isAtSameMomentAs(original.timestamp), isTrue);
     });
 
     test('is left out of json when false', () {
@@ -46,6 +46,64 @@ void main() {
 
       expect(restored.segmentStart, isFalse);
       expect(restored.accuracy, isNull);
+    });
+  });
+
+  group('UTC timestamps', () {
+    test('TrackingPath writes UTC and reads back the same instant', () {
+      final local = DateTime(2024, 6, 1, 8, 30);
+      final json = TrackingPath(
+        latitude: 40.0,
+        longitude: -75.0,
+        timestamp: local,
+      ).toJson();
+
+      expect((json['timestamp'] as String).endsWith('Z'), isTrue);
+      final restored = TrackingPath.fromJson(json);
+      expect(restored.timestamp.isUtc, isFalse);
+      expect(restored.timestamp.isAtSameMomentAs(local), isTrue);
+    });
+
+    test('TrackingSession round-trips start, end and created times', () {
+      final start = DateTime(2024, 6, 1, 8);
+      final end = DateTime(2024, 6, 1, 9, 15);
+      final session = TrackingSession(
+        id: 's1',
+        propertyId: 'p1',
+        userId: 'u1',
+        startTime: start,
+        endTime: end,
+        createdAt: start,
+      );
+
+      final json = session.toJson();
+      expect((json['start_time'] as String).endsWith('Z'), isTrue);
+      expect((json['end_time'] as String).endsWith('Z'), isTrue);
+      expect((json['created_at'] as String).endsWith('Z'), isTrue);
+
+      final restored = TrackingSession.fromJson(json);
+      expect(restored.startTime.isUtc, isFalse);
+      expect(restored.startTime.isAtSameMomentAs(start), isTrue);
+      expect(restored.endTime!.isAtSameMomentAs(end), isTrue);
+      expect(restored.createdAt.isAtSameMomentAs(start), isTrue);
+    });
+
+    test('a stored UTC string parses to the same instant in local time', () {
+      final restored = TrackingSession.fromJson({
+        'id': 's2',
+        'property_id': 'p1',
+        'user_id': 'u1',
+        'start_time': '2024-06-01T12:00:00.000Z',
+        'end_time': null,
+        'created_at': '2024-06-01T12:00:00.000Z',
+      });
+
+      expect(restored.startTime.isUtc, isFalse);
+      expect(
+        restored.startTime.isAtSameMomentAs(DateTime.utc(2024, 6, 1, 12)),
+        isTrue,
+      );
+      expect(restored.endTime, isNull);
     });
   });
 

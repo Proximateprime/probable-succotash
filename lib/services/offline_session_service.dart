@@ -402,13 +402,24 @@ class OfflineSessionService {
 
     final result = <String, dynamic>{};
     for (final entry in source.entries) {
-      if (allowed.contains(entry.key)) {
-        result[entry.key] = entry.value;
+      if (!allowed.contains(entry.key)) continue;
+      // A null here would wipe a value the server already has (a stored
+      // proof PDF or raw GNSS data) when this upsert updates the row.
+      if (entry.value == null && _keepServerValueWhenNull.contains(entry.key)) {
+        continue;
       }
+      result[entry.key] = entry.value;
     }
 
     return result;
   }
+
+  /// Columns that are set on the server after a job is saved and must not be
+  /// cleared by a queued copy that doesn't have them.
+  static const Set<String> _keepServerValueWhenNull = {
+    'proof_pdf_url',
+    'raw_gnss_data',
+  };
 
   bool _isLikelySchemaMismatch(Object error) {
     final message = error.toString().toLowerCase();
@@ -432,9 +443,11 @@ class OfflineSessionService {
 
     final result = <String, dynamic>{};
     for (final entry in source.entries) {
-      if (legacyAllowed.contains(entry.key)) {
-        result[entry.key] = entry.value;
+      if (!legacyAllowed.contains(entry.key)) continue;
+      if (entry.value == null && _keepServerValueWhenNull.contains(entry.key)) {
+        continue;
       }
+      result[entry.key] = entry.value;
     }
 
     return result;

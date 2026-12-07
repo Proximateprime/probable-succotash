@@ -168,7 +168,7 @@ class SupabaseService {
         'overlap_threshold': 25,
         'first_login': true,
         'has_seen_onboarding': true,
-        'created_at': DateTime.now().toIso8601String(),
+        'created_at': DateTime.now().toUtc().toIso8601String(),
       });
       _logger.i('User profile created: $userId');
     } catch (e) {
@@ -545,7 +545,7 @@ class SupabaseService {
       'notes': notes,
       'assigned_to': [],
       'map_geojson': mapGeojson,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
     };
 
     try {
@@ -709,7 +709,7 @@ class SupabaseService {
     final fullPayload = {
       'property_id': propertyId,
       'user_id': userId,
-      'start_time': DateTime.now().toIso8601String(),
+      'start_time': DateTime.now().toUtc().toIso8601String(),
       'paths': [],
       'coverage_percent': null,
       'proof_pdf_url': null,
@@ -718,17 +718,17 @@ class SupabaseService {
       'application_rate_unit': applicationRateUnit,
       'chemical_cost_per_unit': chemicalCostPerUnit,
       'overlap_threshold': overlapThreshold,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
     };
 
     final fallbackPayload = {
       'property_id': propertyId,
       'user_id': userId,
-      'start_time': DateTime.now().toIso8601String(),
+      'start_time': DateTime.now().toUtc().toIso8601String(),
       'paths': [],
       'coverage_percent': null,
       'proof_pdf_url': null,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
     };
 
     try {

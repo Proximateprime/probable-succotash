@@ -48,6 +48,16 @@ class StorageService {
     }
   }
 
+  /// Uploads go in a folder named after the signed-in user, which the
+  /// storage rules require (migration 021).
+  String _ownerFolder() {
+    final uid = supabase.auth.currentUser?.id;
+    if (uid == null || uid.isEmpty) {
+      throw StateError('Sign in to upload files.');
+    }
+    return uid;
+  }
+
   /// Upload a proof PDF and return its storage reference
   /// (`ct-storage:<path>`), or null if the upload failed.
   ///
@@ -61,7 +71,7 @@ class StorageService {
     try {
       final millis = DateTime.now().millisecondsSinceEpoch;
       final fileName = 'proof_${propertyId}_${sessionId}_$millis.pdf';
-      final path = 'proof-pdfs/$fileName';
+      final path = '${_ownerFolder()}/proof-pdfs/$fileName';
 
       _logger.i('Uploading PDF: $path (${pdfBytes.length} bytes)');
 
@@ -94,7 +104,7 @@ class StorageService {
       final ext = safeExt.isEmpty ? 'jpg' : safeExt;
       final fileName =
           'session_photo_${propertyId}_${sessionId}_${DateTime.now().millisecondsSinceEpoch}.$ext';
-      final path = 'session-photos/$fileName';
+      final path = '${_ownerFolder()}/session-photos/$fileName';
 
       await supabase.storage
           .from(DbNames.proofPdfsBucket)

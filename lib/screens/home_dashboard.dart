@@ -978,34 +978,32 @@ class _HomeDashboardState extends State<HomeDashboard> {
           break;
         }
       }
-      if (property == null) {
-        _showSnackBar(
-          AppSnackBar.warning(
-              'Could not find the property for the saved draft.'),
-        );
-        return;
-      }
-      final resolvedProperty = property;
+      // The property may be missing from the list (offline, or the list
+      // hasn't loaded); the draft still has what tracking needs, and the
+      // tracking screen draws the zones saved with it.
+      final savedName = latest['property_name']?.toString().trim();
+      final propertyName = property?.name ??
+          (savedName != null && savedName.isNotEmpty ? savedName : 'Saved job');
 
       if (!mounted) return;
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => TrackingScreen(
-            propertyId: resolvedProperty.id,
+            propertyId: propertyId,
             sessionId: sessionId,
-            propertyName: resolvedProperty.name,
+            propertyName: propertyName,
             tankCapacityGallons:
                 (latest['tank_capacity_gallons'] as num?)?.toDouble() ??
-                    resolvedProperty.defaultTankCapacityGallons,
+                    property?.defaultTankCapacityGallons,
             applicationRatePerAcre:
                 (latest['application_rate_per_acre'] as num?)?.toDouble() ??
-                    resolvedProperty.applicationRatePerAcre,
+                    property?.applicationRatePerAcre,
             applicationRateUnit: latest['application_rate_unit']?.toString() ??
-                resolvedProperty.applicationRateUnit,
+                property?.applicationRateUnit,
             chemicalCostPerUnit:
                 (latest['chemical_cost_per_unit'] as num?)?.toDouble() ??
-                    resolvedProperty.chemicalCostPerUnit,
+                    property?.chemicalCostPerUnit,
             overlapThreshold:
                 (latest['overlap_threshold'] as num?)?.toDouble() ??
                     (_userProfile?.overlapThreshold ?? 25),

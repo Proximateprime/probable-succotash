@@ -244,28 +244,10 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
       // Update local state
       final idx = _properties.indexWhere((p) => p.id == propertyId);
       if (idx >= 0 && mounted) {
-        final updatedProperty = Property(
-          id: _properties[idx].id,
-          name: _properties[idx].name,
-          address: _properties[idx].address,
-          notes: _properties[idx].notes,
-          ownerId: _properties[idx].ownerId,
-          assignedTo: newAssignments,
-          mapGeojson: _properties[idx].mapGeojson,
-          orthomosaicUrl: _properties[idx].orthomosaicUrl,
-          exclusionZones: _properties[idx].exclusionZones,
-          specialZones: _properties[idx].specialZones,
-          treatmentType: _properties[idx].treatmentType,
-          lastApplication: _properties[idx].lastApplication,
-          frequencyDays: _properties[idx].frequencyDays,
-          nextDue: _properties[idx].nextDue,
-          applicationRatePerAcre: _properties[idx].applicationRatePerAcre,
-          applicationRateUnit: _properties[idx].applicationRateUnit,
-          chemicalCostPerUnit: _properties[idx].chemicalCostPerUnit,
-          defaultTankCapacityGallons:
-              _properties[idx].defaultTankCapacityGallons,
-          createdAt: _properties[idx].createdAt,
-        );
+        // copyWith keeps every other field, including the outer boundary,
+        // boundary mode and recommended path.
+        final updatedProperty =
+            _properties[idx].copyWith(assignedTo: newAssignments);
 
         setState(() {
           _properties[idx] = updatedProperty;

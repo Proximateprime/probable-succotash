@@ -25,6 +25,7 @@ import '../services/network_status_service.dart';
 import '../services/offline_session_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/map_tile_defaults.dart';
+import '../utils/session_stats.dart';
 import '../widgets/app_ui.dart';
 import 'export_screen.dart';
 import 'job_summary_screen.dart';
@@ -84,6 +85,10 @@ class _TrackingScreenState extends State<TrackingScreen>
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   Property? _property;
+  // Map context saved with a resumed draft, used when the property can't be
+  // loaded (offline or removed) and written back into later drafts.
+  List<Map<String, dynamic>>? _draftExclusionZones;
+  Map<String, dynamic>? _draftOuterBoundary;
   LatLngBounds? _mapBounds;
   List<LatLng> _propertyBoundary = [];
   List<Polygon> _exclusionPolygons = [];
@@ -118,6 +123,9 @@ class _TrackingScreenState extends State<TrackingScreen>
   // How often the in-progress job is saved on the device.
   static const int _draftSaveIntervalSecondsOnline = 5;
   static const int _draftSaveIntervalSecondsOffline = 2;
+  // An online save that takes longer than this falls back to the offline
+  // queue.
+  static const Duration _onlineSaveTimeout = Duration(seconds: 20);
   // Max distance a point may jump in ≤3 s before being treated as a GPS ghost.
   static const double _maxGpsJumpMeters = 10.0;
   // Rolling-average window used to smooth the recorded path.
@@ -527,8 +535,9 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (draft.isEmpty) return;
 
       final startTimeRaw = draft['start_time']?.toString();
-      final parsedStart =
-          startTimeRaw == null ? null : DateTime.tryParse(startTimeRaw);
+      final parsedStart = startTimeRaw == null
+          ? null
+          : DateTime.tryParse(startTimeRaw)?.toLocal();
 
       // Time actually spent tracking, saved with the draft. Older drafts
       // don't have it, so fall back to the span covered by the saved points
@@ -547,11 +556,30 @@ class _TrackingScreenState extends State<TrackingScreen>
         }
       }
 
+      // Swath width the job was tracked with; the saved preference (already
+      // loaded) stays when an older draft doesn't have it.
+      final savedSwath = draft['swath_width_feet'];
+      final rawZones = draft['exclusion_zones'];
+      final draftZones = rawZones is List
+          ? rawZones
+              .whereType<Map>()
+              .map((zone) => Map<String, dynamic>.from(zone))
+              .toList()
+          : null;
+      final rawBoundary = draft['outer_boundary'];
+      final draftBoundary =
+          rawBoundary is Map ? Map<String, dynamic>.from(rawBoundary) : null;
+
       if (!mounted) return;
       setState(() {
         if (parsedStart != null) {
           _sessionStartedAt = parsedStart;
         }
+        if (savedSwath is num && savedSwath > 0) {
+          _swathWidthFeet = _normalizeSwathValue(savedSwath.toDouble());
+        }
+        _draftExclusionZones = draftZones;
+        _draftOuterBoundary = draftBoundary;
         if (savedElapsed != null && savedElapsed >= 0) {
           _elapsedSeconds = savedElapsed;
         } else if (parsedStart != null && hydratedPaths.isNotEmpty) {
@@ -906,7 +934,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (!mounted) return;
 
       if (property == null) {
-        setState(() => _isLoadingMap = false);
+        _applyDraftMapLayers();
         return;
       }
 
@@ -950,11 +978,55 @@ class _TrackingScreenState extends State<TrackingScreen>
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoadingMap = false);
-      _showSnackBar(
-        AppSnackBar.error('Failed to load map data. Please try again.'),
-      );
+      final usedDraft = _applyDraftMapLayers();
+      if (!usedDraft) {
+        _showSnackBar(
+          AppSnackBar.error('Failed to load map data. Please try again.'),
+        );
+      }
     }
+  }
+
+  /// Draws the no-spray zones and outer boundary saved with a resumed draft
+  /// when the property itself can't be loaded. Returns true when the draft
+  /// had any of them.
+  bool _applyDraftMapLayers() {
+    final zones = _draftExclusionZones;
+    final boundary = _draftOuterBoundary;
+    final hasDraftLayers = (zones != null && zones.isNotEmpty) ||
+        boundary != null;
+    if (!hasDraftLayers) {
+      setState(() => _isLoadingMap = false);
+      return false;
+    }
+
+    final exclusionPolygons = _buildExclusionPolygons(zones);
+    final exclusionRings = _extractExclusionRings(zones);
+    final exclusionRingNotes = _extractExclusionRingNotes(zones);
+    final outerBoundaryRing = _extractPolygonRing(boundary);
+    final outerBoundaryDashed = _buildDashedBoundary(outerBoundaryRing);
+    final boundaryBounds = _buildBounds(outerBoundaryRing);
+    setState(() {
+      _exclusionPolygons = exclusionPolygons;
+      _exclusionRings = exclusionRings;
+      _exclusionRingNotes = exclusionRingNotes;
+      _outerBoundaryRing = outerBoundaryRing;
+      _outerBoundaryDashed = outerBoundaryDashed;
+      _isLoadingMap = false;
+    });
+
+    if (boundaryBounds != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _mapController.fitCamera(
+          CameraFit.bounds(
+            bounds: boundaryBounds,
+            padding: const EdgeInsets.all(28),
+          ),
+        );
+      });
+    }
+    return true;
   }
 
   /// Checks that location is on and allowed. Returns the problem, or null
@@ -1345,25 +1417,29 @@ class _TrackingScreenState extends State<TrackingScreen>
         'id': widget.sessionId,
         'property_id': widget.propertyId,
         if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
-        'start_time': _sessionStartedAt.toIso8601String(),
+        'start_time': _sessionStartedAt.toUtc().toIso8601String(),
         'coverage_percent': _liveCoveragePercent(),
         'paths': _paths.map((p) => p.toJson()).toList(),
-        'proof_pdf_url': null,
-        'raw_gnss_data': _rawGnssObsContent,
+        // No proof_pdf_url here: a null would clear a stored PDF on sync.
+        if (_rawGnssObsContent != null) 'raw_gnss_data': _rawGnssObsContent,
         'swath_width_feet': _swathWidthFeet,
         'tank_capacity_gallons': _tankCapacityGallons,
         'application_rate_per_acre': _applicationRatePerAcre,
         'application_rate_unit': _applicationRateUnit,
         'chemical_cost_per_unit': _chemicalCostPerUnit,
         'overlap_threshold': widget.overlapThreshold,
-        'created_at': _sessionStartedAt.toIso8601String(),
+        'created_at': _sessionStartedAt.toUtc().toIso8601String(),
         // Local only (not a database column): time actually spent tracking,
         // so a resumed job doesn't count the time the app was closed.
         'elapsed_seconds': _elapsedSeconds,
+        // Local only: lets the dashboard name a resumed job even when the
+        // property isn't in its list.
+        'property_name': widget.propertyName,
         // Context kept locally for resilient replay/debug.
-        'exclusion_zones': _property?.exclusionZones,
+        'exclusion_zones':
+            _property?.exclusionZones ?? _draftExclusionZones,
         'recommended_path': _property?.recommendedPath,
-        'outer_boundary': _property?.outerBoundary,
+        'outer_boundary': _property?.outerBoundary ?? _draftOuterBoundary,
         'is_completed': false,
       };
 
@@ -1416,6 +1492,11 @@ class _TrackingScreenState extends State<TrackingScreen>
     // start it again on resume.
     if (_isTracking && _positionStream == null) {
       unawaited(_startTracking());
+    }
+    // Save right away on pause, so the draft holds everything recorded so
+    // far even if the app is closed while paused.
+    if (!_isTracking) {
+      unawaited(_persistOfflineDraft(force: true));
     }
   }
 
@@ -1525,7 +1606,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       // doesn't stay "in progress" forever.
       try {
         await supabase.client.from(DbNames.trackingSessions).update({
-          'end_time': DateTime.now().toIso8601String(),
+          'end_time': DateTime.now().toUtc().toIso8601String(),
           'partial_completion_reason': 'abandoned',
         }).eq('id', widget.sessionId);
       } catch (_) {
@@ -1688,7 +1769,18 @@ class _TrackingScreenState extends State<TrackingScreen>
     if (!mounted) return;
 
     final summary = _sessionSummary ?? _buildSessionSummary();
-    final acresCovered = _estimatedUniqueCoverageAreaSqMeters() / 4046.8564224;
+    // Same distance x swath figure the dashboard and analytics show.
+    final acresCovered = SessionStats.acresTreated(
+      TrackingSession(
+        id: widget.sessionId,
+        propertyId: widget.propertyId,
+        userId: '',
+        startTime: _sessionStartedAt,
+        paths: List<TrackingPath>.of(_paths),
+        swathWidthFeet: _swathWidthFeet,
+        createdAt: _sessionStartedAt,
+      ),
+    );
 
     final result = await Navigator.push<JobSummaryResult>(
       context,
@@ -1843,23 +1935,24 @@ class _TrackingScreenState extends State<TrackingScreen>
       'id': widget.sessionId,
       'property_id': widget.propertyId,
       if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
-      'start_time': _sessionStartedAt.toIso8601String(),
-      'end_time': DateTime.now().toIso8601String(),
+      'start_time': _sessionStartedAt.toUtc().toIso8601String(),
+      'end_time': DateTime.now().toUtc().toIso8601String(),
       'coverage_percent': coverage,
       'paths': _paths.map((p) => p.toJson()).toList(),
-      'proof_pdf_url': null,
-      'raw_gnss_data': rawObs,
+      // No proof_pdf_url or null raw_gnss_data here: a null would clear a
+      // value already stored on the server when the queue syncs.
+      if (rawObs != null) 'raw_gnss_data': rawObs,
       'swath_width_feet': _swathWidthFeet,
       'tank_capacity_gallons': _tankCapacityGallons,
       'application_rate_per_acre': _applicationRatePerAcre,
       'application_rate_unit': _applicationRateUnit,
       'chemical_cost_per_unit': _chemicalCostPerUnit,
       'overlap_threshold': widget.overlapThreshold,
-      'created_at': _sessionStartedAt.toIso8601String(),
+      'created_at': _sessionStartedAt.toUtc().toIso8601String(),
       'elapsed_seconds': _elapsedSeconds,
-      'exclusion_zones': _property?.exclusionZones,
+      'exclusion_zones': _property?.exclusionZones ?? _draftExclusionZones,
       'recommended_path': _property?.recommendedPath,
-      'outer_boundary': _property?.outerBoundary,
+      'outer_boundary': _property?.outerBoundary ?? _draftOuterBoundary,
       'is_completed': true,
       ..._completionExtraData(summary),
     };
@@ -1940,13 +2033,19 @@ class _TrackingScreenState extends State<TrackingScreen>
     _sessionSummary = summary;
 
     try {
-      await supabase.updateSessionPaths(widget.sessionId, _paths);
-      await supabase.completeTrackingSession(
-        sessionId: widget.sessionId,
-        coveragePercent: coverage,
-        rawGnssData: rawObs,
-        extraData: _completionExtraData(summary),
-      );
+      // A hung request falls into the offline queue below instead of
+      // leaving the user stuck on "Saving".
+      await supabase
+          .updateSessionPaths(widget.sessionId, _paths)
+          .timeout(_onlineSaveTimeout);
+      await supabase
+          .completeTrackingSession(
+            sessionId: widget.sessionId,
+            coveragePercent: coverage,
+            rawGnssData: rawObs,
+            extraData: _completionExtraData(summary),
+          )
+          .timeout(_onlineSaveTimeout);
     } catch (e) {
       // Couldn't reach the server: keep the finished job in the offline
       // queue so it syncs later.
@@ -2110,13 +2209,17 @@ class _TrackingScreenState extends State<TrackingScreen>
     var savedOffline = _isOfflineMode;
     if (!savedOffline) {
       try {
-        await supabase.updateSessionPaths(widget.sessionId, _paths);
-        await supabase.completeTrackingSession(
-          sessionId: widget.sessionId,
-          coveragePercent: coverage,
-          rawGnssData: rawObs,
-          extraData: _completionExtraData(summary),
-        );
+        await supabase
+            .updateSessionPaths(widget.sessionId, _paths)
+            .timeout(_onlineSaveTimeout);
+        await supabase
+            .completeTrackingSession(
+              sessionId: widget.sessionId,
+              coveragePercent: coverage,
+              rawGnssData: rawObs,
+              extraData: _completionExtraData(summary),
+            )
+            .timeout(_onlineSaveTimeout);
         try {
           await offline.removePendingSession(widget.sessionId);
         } catch (_) {
@@ -2225,7 +2328,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                         'avoided_green_areas': avoidedGreenAreas,
                         'no_product_left': noProductLeft,
                         'notes': notesController.text.trim(),
-                        'completed_at': DateTime.now().toIso8601String(),
+                        'completed_at': DateTime.now().toUtc().toIso8601String(),
                       })
                   : null,
               child: const Text('Save Checklist'),
