@@ -5,6 +5,7 @@ import '../models/user_model.dart';
 import '../models/property_model.dart';
 import '../models/session_model.dart';
 import '../constants/db_names.dart';
+import 'storage_service.dart';
 
 class MapLimitCheckResult {
   const MapLimitCheckResult({
@@ -139,6 +140,7 @@ class SupabaseService {
 
   Future<void> signOut() async {
     try {
+      StorageService.clearOrthomosaicUrlCache();
       await _client.auth.signOut();
       _logger.i('User signed out');
     } catch (e) {

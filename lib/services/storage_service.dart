@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/db_names.dart';
@@ -44,6 +45,106 @@ class StorageService {
           .createSignedUrl(path, expiresInSeconds);
     } catch (e) {
       Logger().e('Could not create a signed link: $e');
+      return null;
+    }
+  }
+
+  // Map images (WebODM orthophotos) live in the private orthomosaics
+  // bucket. ct_properties.orthomosaic_url holds the storage path; rows saved
+  // before migration 024 may still hold a public link to that bucket.
+
+  static const String _publicOrthomosaicMarker =
+      '/object/public/${DbNames.orthomosaicsBucket}/';
+
+  /// Signed links are made again this long before they expire.
+  static const Duration _signedUrlRefreshMargin = Duration(minutes: 5);
+
+  static final Map<String, _CachedSignedUrl> _orthomosaicUrlCache = {};
+
+  /// Makes signed links in tests instead of Supabase.
+  @visibleForTesting
+  static Future<String?> Function(String path, int expiresInSeconds)?
+      orthomosaicSignerForTesting;
+
+  /// Current time in tests.
+  @visibleForTesting
+  static DateTime Function() nowForTesting = DateTime.now;
+
+  /// True for an http or https link.
+  static bool isWebLink(String value) {
+    final lower = value.trim().toLowerCase();
+    return lower.startsWith('https://') || lower.startsWith('http://');
+  }
+
+  /// The storage path of a map image, from the value saved in
+  /// orthomosaic_url. A public link to the orthomosaics bucket becomes its
+  /// path. Returns null for an empty value or a link to anywhere else.
+  static String? orthomosaicPath(String? stored) {
+    final value = stored?.trim() ?? '';
+    if (value.isEmpty) return null;
+    final marker = value.indexOf(_publicOrthomosaicMarker);
+    if (marker >= 0) {
+      var path = value.substring(marker + _publicOrthomosaicMarker.length);
+      final end = path.indexOf(RegExp(r'[?#]'));
+      if (end >= 0) path = path.substring(0, end);
+      return path.isEmpty ? null : path;
+    }
+    if (isWebLink(value)) return null;
+    return value;
+  }
+
+  /// A link that shows the map image saved in orthomosaic_url right now.
+  ///
+  /// Storage paths (and old public links to the bucket, which no longer
+  /// work) get a signed link that lasts [expiresInSeconds]. Links are kept
+  /// in memory and made again shortly before they expire. Any other link is
+  /// returned unchanged. Returns null for an empty value or when a link
+  /// can't be made, for example when offline or not allowed.
+  static Future<String?> orthomosaicDisplayUrl(
+    String? stored, {
+    int expiresInSeconds = 3600,
+  }) {
+    final value = stored?.trim() ?? '';
+    if (value.isEmpty) return Future.value(null);
+    final path = orthomosaicPath(value);
+    if (path == null) return Future.value(value);
+
+    final now = nowForTesting();
+    final cached = _orthomosaicUrlCache[path];
+    if (cached != null && now.isBefore(cached.refreshAfter)) {
+      return cached.url;
+    }
+
+    final lifetime = Duration(seconds: expiresInSeconds);
+    final margin = lifetime > _signedUrlRefreshMargin * 2
+        ? _signedUrlRefreshMargin
+        : lifetime ~/ 2;
+    final url = _signOrthomosaic(path, expiresInSeconds);
+    final entry = _CachedSignedUrl(url, now.add(lifetime - margin));
+    _orthomosaicUrlCache[path] = entry;
+    url.then((signed) {
+      if (signed == null && identical(_orthomosaicUrlCache[path], entry)) {
+        _orthomosaicUrlCache.remove(path);
+      }
+    });
+    return url;
+  }
+
+  /// Forgets every signed map image link, for example after sign out.
+  static void clearOrthomosaicUrlCache() => _orthomosaicUrlCache.clear();
+
+  static Future<String?> _signOrthomosaic(
+    String path,
+    int expiresInSeconds,
+  ) async {
+    try {
+      final signer = orthomosaicSignerForTesting;
+      if (signer != null) return await signer(path, expiresInSeconds);
+      return await Supabase.instance.client.storage
+          .from(DbNames.orthomosaicsBucket)
+          .createSignedUrl(path, expiresInSeconds);
+    } catch (e) {
+      Logger().e('Could not create a signed map image link: $e');
       return null;
     }
   }
@@ -115,4 +216,11 @@ class StorageService {
       return null;
     }
   }
+}
+
+class _CachedSignedUrl {
+  final Future<String?> url;
+  final DateTime refreshAfter;
+
+  _CachedSignedUrl(this.url, this.refreshAfter);
 }
