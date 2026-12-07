@@ -217,6 +217,13 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       canPop: false,
       onPopInvokedWithResult: (bool didPop, JobSummaryResult? result) {
         if (didPop) return;
+        // Leaving now would drop the photo being uploaded.
+        if (_isUploadingPhoto) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Wait for the photo to finish uploading.')),
+          );
+          return;
+        }
         Navigator.of(context).pop(
           _result(generatePdf: false, discard: false),
         );

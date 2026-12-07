@@ -62,4 +62,16 @@ void main() {
       expect(cleared, isFalse);
     });
   });
+
+  group('abandoned job with no local copy', () {
+    test('belongs to whoever abandoned it', () {
+      expect(OfflineSessionService.abandonedOwnerMatches('a', 'a'), isTrue);
+      expect(OfflineSessionService.abandonedOwnerMatches('a', 'b'), isFalse);
+    });
+
+    test('an older marker with no owner counts for anyone', () {
+      expect(OfflineSessionService.abandonedOwnerMatches(null, 'b'), isTrue);
+      expect(OfflineSessionService.abandonedOwnerMatches('', 'b'), isTrue);
+    });
+  });
 }
