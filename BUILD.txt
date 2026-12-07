@@ -1,0 +1,8 @@
+CoverTrack beta APK
+Built from main at 145b3c13d6fdca0adc9eccb8f3acdebfba06f75d
+Built on 2026-12-07T20:35:07Z
+
+cd707ff6dfd130d330649040fc6137812aa8327bbda5460229e350cd7f99fa4a  covertrack-arm64.apk
+790c4c6ff651bd4c8d72ad4f7cd5c06dc08b54010abd1e843543a3b8683e9927  covertrack.apk
+-rw-r--r-- 1 runner runner 24223867 Dec  7 20:35 covertrack-arm64.apk
+-rw-r--r-- 1 runner runner 68975652 Dec  7 20:34 covertrack.apk
