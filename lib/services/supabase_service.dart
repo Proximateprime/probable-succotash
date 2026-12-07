@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../constants/app_constants.dart';
 import 'package:logger/logger.dart';
 import '../models/user_model.dart';
 import '../models/property_model.dart';
@@ -65,10 +66,11 @@ class SupabaseService {
   /// Where email links (confirm, reset) should send the user back to.
   ///
   /// On the web this is the page the app is served from, so links come back
-  /// to CoverTrack and not to the shared project's default site. Elsewhere
-  /// it is null and Supabase uses its default.
+  /// to CoverTrack and not to the shared project's default site. In the
+  /// phone app it is the live CoverTrack web app, because the shared
+  /// project's default site is not CoverTrack.
   static String? authRedirectUrl([Uri? base]) {
-    if (base == null && !kIsWeb) return null;
+    if (base == null && !kIsWeb) return AppConstants.webAppUrl;
     final uri = base ?? Uri.base;
     return Uri(
       scheme: uri.scheme,
@@ -122,6 +124,11 @@ class SupabaseService {
       _logger.e('Reset password error: $e');
       rethrow;
     }
+  }
+
+  /// Sets a new password for the user signed in by a reset link.
+  Future<void> updatePassword(String newPassword) async {
+    await _client.auth.updateUser(UserAttributes(password: newPassword));
   }
 
   Future<void> resendSignupConfirmation({
