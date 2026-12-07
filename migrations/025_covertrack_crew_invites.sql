@@ -1,6 +1,6 @@
 -- 025: CoverTrack crew invites, and role and plan locked on profiles.
 --
--- NOT applied to any live database yet. Safe to run more than once. Touches
+-- Applied to jarvis-apps on Dec 7 as covertrack_crew_invites. Safe to run more than once. Touches
 -- only ct_ objects, so QuoteDrop (pq_) and PlanMeter in the same project are
 -- unaffected.
 --
