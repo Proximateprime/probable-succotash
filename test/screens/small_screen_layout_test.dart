@@ -23,6 +23,7 @@ import 'package:covertrack/services/payment_service.dart';
 import 'package:covertrack/services/supabase_service.dart';
 import 'package:covertrack/utils/app_theme.dart';
 import 'package:covertrack/utils/local_storage_service.dart';
+import 'package:covertrack/widgets/crew_invite_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -66,6 +67,9 @@ void main() {
           property: sampleProperty,
           onSaved: () async {},
         ),
+    'join a crew': () => const _OpenOnStart(open: showJoinCrewDialog),
+    'invite a crew member': () =>
+        const _OpenOnStart(open: showCrewInviteSheet),
     'job summary': () => const JobSummaryScreen(
           propertyName: 'Sample Park North Field With A Long Name',
           propertyId: 'sample-1',
@@ -135,4 +139,28 @@ void main() {
       }
     }
   }
+}
+
+/// Opens a dialog or sheet right after the first frame, so its layout is
+/// checked like a screen.
+class _OpenOnStart extends StatefulWidget {
+  const _OpenOnStart({required this.open});
+
+  final Future<Object?> Function(BuildContext context) open;
+
+  @override
+  State<_OpenOnStart> createState() => _OpenOnStartState();
+}
+
+class _OpenOnStartState extends State<_OpenOnStart> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.open(context);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const Scaffold();
 }

@@ -113,13 +113,6 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
     }
   }
 
-  /// Only the Corporate plan changes the role (to company admin). Other
-  /// plans leave the current role alone, so a worker or admin isn't reset.
-  String? _roleFromPlanType(PlanType planType) {
-    if (planType == PlanType.corporate) return 'corporate_admin';
-    return null;
-  }
-
   bool get _isFreeBeta => AppConstants.enableFreeBetaPlanActivation;
 
   /// The billing period to check out with. Plans without a price for the
@@ -171,12 +164,9 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
       final planName = Plan.getPlanByType(planType)?.name ?? 'Your plan';
 
       if (_isFreeBeta) {
-        // Free beta: turn the plan on right away, no charge. This is the
-        // only place the app writes the tier itself.
-        await supabase.updateCurrentUserTier(
-          _tierFromPlanType(planType),
-          role: _roleFromPlanType(planType),
-        );
+        // Free beta: turn the plan on right away, no charge. The server
+        // checks the plan and sets the role (ct_set_beta_plan).
+        await supabase.setBetaPlan(_tierFromPlanType(planType));
 
         if (!mounted) return;
         setState(() {
