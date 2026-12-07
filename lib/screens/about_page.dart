@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../utils/app_theme.dart';
 import '../widgets/app_ui.dart';
@@ -23,7 +22,7 @@ class AboutPage extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('About SprayMap Pro'),
+        title: const Text('About CoverTrack'),
       ),
       body: Container(
         decoration: BoxDecoration(
@@ -137,7 +136,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 18),
           Text(
-            'Precision Coverage Tracking & Proof — Built for Pros',
+            'Precise Coverage Tracking and Proof, Built for Pros',
             style: GoogleFonts.roboto(
               fontSize: 32,
               fontWeight: FontWeight.w800,
@@ -147,7 +146,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            'Eliminate missed spots, save 10–30% on chemicals, and deliver undeniable proof to clients and bosses — all with your phone and a cheap drone.',
+            'Catch missed spots, cut down on overlap, and give clients and bosses clear proof of the work. All from your phone.',
             style: GoogleFonts.roboto(
               fontSize: 16,
               height: 1.45,
@@ -159,8 +158,8 @@ class AboutPage extends StatelessWidget {
             children: [
               Expanded(
                 child: _heroMetric(
-                  label: 'Savings',
-                  value: '10–30%',
+                  label: 'Coverage',
+                  value: 'Live map',
                 ),
               ),
               const SizedBox(width: 10),
@@ -174,7 +173,7 @@ class AboutPage extends StatelessWidget {
               Expanded(
                 child: _heroMetric(
                   label: 'Setup',
-                  value: 'Phone + Drone',
+                  value: 'Your phone',
                 ),
               ),
             ],
@@ -228,7 +227,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Text(
-            'Even top technicians cross lines 10–20 times per job — wasting product, risking callbacks, and leaving weak proof (screenshots or photos).',
+            'Even great technicians overlap passes and miss strips. That wastes product, risks callbacks, and leaves weak proof like screenshots or photos.',
             style: GoogleFonts.roboto(
               fontSize: 16,
               height: 1.5,
@@ -245,23 +244,23 @@ class AboutPage extends StatelessWidget {
     final items = [
       const _SolutionItem(
         icon: Icons.map_outlined,
-        title: 'Import your drone map once — track coverage live with GPS + swath width',
+        title: 'Set up a property map once, then track coverage live with GPS and your swath width',
       ),
       const _SolutionItem(
         icon: Icons.visibility_outlined,
-        title: 'See treated areas overlaid on real grass/trees — correct misses before leaving the job',
+        title: 'See treated areas on the map and fix misses before you leave the job',
       ),
       const _SolutionItem(
         icon: Icons.description_outlined,
-        title: 'Generate clean, timestamped proof PDFs — map + % covered — clients trust',
+        title: 'Create clean, timestamped proof PDFs with the path map and percent covered',
       ),
       const _SolutionItem(
         icon: Icons.savings_outlined,
-        title: 'Save 10–30% on chemicals by avoiding wasteful overlaps',
+        title: 'Spot overlap so you can use less product on the next job',
       ),
       const _SolutionItem(
         icon: Icons.agriculture_outlined,
-        title: 'Works with backpack sprayers, push mowers, small tractors — no expensive hardware needed',
+        title: 'Works with backpack sprayers, push mowers and small tractors. No extra hardware needed',
       ),
     ];
 
@@ -272,7 +271,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.verified_outlined,
-            title: 'What SprayMap Pro Does',
+            title: 'What CoverTrack Does',
           ),
           const SizedBox(height: 16),
           LayoutBuilder(
@@ -361,7 +360,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Text(
-            'Designed for independent lawn & pest pros, small farmers, and large single-property owners who want pro results without enterprise prices.',
+            'Made for independent lawn and pest pros, small farmers, and owners of large properties who want pro results without enterprise software.',
             style: GoogleFonts.roboto(
               fontSize: 16,
               height: 1.5,
@@ -376,6 +375,7 @@ class AboutPage extends StatelessWidget {
 
   Widget _buildBetaSection(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final isAuthenticated = _isAuthenticated;
 
     return AppCard(
       child: Column(
@@ -384,7 +384,7 @@ class AboutPage extends StatelessWidget {
           _sectionHeader(
             context,
             icon: Icons.rocket_launch_outlined,
-            title: 'Beta & Pricing',
+            title: 'Free During Beta',
           ),
           const SizedBox(height: 14),
           Container(
@@ -395,7 +395,7 @@ class AboutPage extends StatelessWidget {
               borderRadius: BorderRadius.circular(18),
             ),
             child: Text(
-              'Join limited beta — 90 days free (full Solo Professional features)',
+              'Free during beta. Every plan is open while we test and improve CoverTrack.',
               style: GoogleFonts.roboto(
                 fontSize: 16,
                 fontWeight: FontWeight.w700,
@@ -403,24 +403,27 @@ class AboutPage extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            'After beta: 50% lifetime discount (\$114.50 instead of \$229) for early adopters',
-            style: GoogleFonts.roboto(
-              fontSize: 15,
-              height: 1.45,
-              fontWeight: FontWeight.w500,
-              color: colorScheme.onSurface.withValues(alpha: 0.92),
-            ),
-          ),
           const SizedBox(height: 8),
-          Text(
-            'Plans from \$59 lifetime — see full pricing',
-            style: GoogleFonts.roboto(
-              fontSize: 15,
-              height: 1.45,
-              color: colorScheme.secondary,
-              fontWeight: FontWeight.w700,
+          TextButton.icon(
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => isAuthenticated
+                      ? PlanSelectionScreen(onPlanSelected: () {})
+                      : const LoginScreen(startInSignUpMode: true),
+                ),
+              );
+            },
+            icon: const Icon(Icons.arrow_forward, size: 18),
+            label: Text(
+              'See the plans',
+              style: GoogleFonts.roboto(
+                fontSize: 15,
+                color: colorScheme.secondary,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -429,6 +432,7 @@ class AboutPage extends StatelessWidget {
   }
 
   Widget _buildCtas(BuildContext context, ColorScheme colorScheme) {
+    final isAuthenticated = _isAuthenticated;
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -444,10 +448,10 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           AppPrimaryButton(
-            label: 'Get Started — Join Beta Free',
+            label: isAuthenticated ? 'Choose a Plan' : 'Get Started Free',
             icon: Icons.arrow_forward,
             onPressed: () {
-              if (_isAuthenticated) {
+              if (isAuthenticated) {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
@@ -464,22 +468,24 @@ class AboutPage extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const LoginScreen(),
-                  ),
-                );
-              },
-              icon: Icon(Icons.login, color: colorScheme.onSurface),
-              label: const Text('Sign In'),
+          if (!isAuthenticated) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const LoginScreen(),
+                    ),
+                  );
+                },
+                icon: Icon(Icons.login, color: colorScheme.onSurface),
+                label: const Text('Sign In'),
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
@@ -528,28 +534,13 @@ class AboutPage extends StatelessWidget {
           const SizedBox(height: 16),
           _linkRow(
             context,
-            icon: Icons.email_outlined,
-            label: 'support@spraymappro.com',
-            onTap: () => launchUrl(Uri.parse('mailto:support@spraymappro.com')),
-          ),
-          const Divider(height: 1),
-          _linkRow(
-            context,
-            icon: Icons.privacy_tip_outlined,
-            label: 'Privacy Policy',
-            onTap: () => launchUrl(
-              Uri.parse('https://spraymappro.com/privacy'),
-              mode: LaunchMode.externalApplication,
-            ),
-          ),
-          const Divider(height: 1),
-          _linkRow(
-            context,
-            icon: Icons.gavel_outlined,
-            label: 'Terms of Service',
-            onTap: () => launchUrl(
-              Uri.parse('https://spraymappro.com/terms'),
-              mode: LaunchMode.externalApplication,
+            icon: Icons.support_agent_outlined,
+            label: 'Contact support',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const BugReportScreen(),
+              ),
             ),
           ),
         ],
@@ -603,7 +594,7 @@ class AboutPage extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            'SprayMap Pro is built with Flutter, Supabase, turf.dart, '
+            'CoverTrack is built with Flutter, Supabase, turf.dart, '
             'geolocator, flutter_map, and other open-source libraries.',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
@@ -614,7 +605,7 @@ class AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            '© ${DateTime.now().year} SprayMap Pro. All rights reserved.',
+            '© ${DateTime.now().year} CoverTrack. All rights reserved.',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
               fontSize: 12,

@@ -5,6 +5,8 @@ import '../models/plan_model.dart';
 import '../services/stripe_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
+import 'bug_report_screen.dart';
+import 'login_screen.dart';
 
 class PlanSelectionScreen extends StatefulWidget {
   final VoidCallback onPlanSelected;
@@ -38,70 +40,67 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
     }
   }
 
-  String _roleFromPlanType(PlanType planType) {
+  /// Only the Corporate plan changes the role (to company admin). Other
+  /// plans leave the current role alone, so a worker or admin isn't reset.
+  String? _roleFromPlanType(PlanType planType) {
     if (planType == PlanType.corporate) return 'corporate_admin';
-    return 'hobbyist';
+    return null;
+  }
+
+  bool get _isFreeBeta => AppConstants.enableFreeBetaPlanActivation;
+
+  /// The billing period to check out with. Plans without a price for the
+  /// selected period (for example Corporate has no lifetime option) use the
+  /// period they do offer.
+  BillingPeriod _periodFor(Plan plan) {
+    if (plan.getPrice(_selectedPeriod) > 0) return _selectedPeriod;
+    for (final period in BillingPeriod.values) {
+      if (plan.getPrice(period) > 0) return period;
+    }
+    return _selectedPeriod;
+  }
+
+  void _showMessage(String message, {Color? color}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: color),
+    );
   }
 
   Future<void> _selectPlan(PlanType planType) async {
+    final supabase = context.read<SupabaseService>();
+
+    // Not signed in: send them to sign up first instead of failing.
+    if (supabase.currentUser == null) {
+      _showMessage('Create a free account to choose a plan.');
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const LoginScreen(startInSignUpMode: true),
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _isProcessing = true;
       _selectedPlan = planType;
     });
 
     try {
-      final supabase = context.read<SupabaseService>();
-      final stripeService = StripePaymentService();
+      final planName = Plan.getPlanByType(planType)?.name ?? 'Your plan';
 
-      if (supabase.currentUser == null) {
-        throw Exception('User not authenticated');
-      }
-
-      final bool success;
-      if (AppConstants.enableFreeBetaPlanActivation) {
-        // Beta mode: activate selected tier directly without charging.
-        success = true;
-      } else {
-        // Initiate Stripe checkout
-        success = await stripeService.initiateCheckout(
-          planType: planType,
-          billingPeriod: _selectedPeriod,
-          userEmail: supabase.currentUser!.email ?? '',
-          userId: supabase.currentUserId ?? '',
+      if (_isFreeBeta) {
+        // Free beta: turn the plan on right away, no charge. This is the
+        // only place the app writes the tier itself.
+        await supabase.updateCurrentUserTier(
+          _tierFromPlanType(planType),
+          role: _roleFromPlanType(planType),
         );
-      }
 
-      if (!success) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Payment initiation failed. Please try again.'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-        return;
-      }
-
-      // Persist selected tier so caps/dashboard update immediately in-app.
-      final selectedTier = _tierFromPlanType(planType);
-      final selectedRole = _roleFromPlanType(planType);
-      await supabase.updateCurrentUserTier(
-        selectedTier,
-        role: selectedRole,
-      );
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              AppConstants.enableFreeBetaPlanActivation
-                  ? '✓ Beta activation: ${Plan.getPlanByType(planType)?.name} enabled (no charge)'
-                  : '✓ Plan activated: ${Plan.getPlanByType(planType)?.name} (tier updated)',
-            ),
-            backgroundColor: Colors.green,
-            duration: const Duration(seconds: 2),
-          ),
+        if (!mounted) return;
+        _showMessage(
+          '$planName is on. Free during beta.',
+          color: Colors.green,
         );
         Future.delayed(const Duration(seconds: 1), () {
           if (mounted) {
@@ -109,16 +108,37 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
             Navigator.pop(context);
           }
         });
+        return;
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
+
+      // Paid mode: open checkout. The plan changes on our server once the
+      // payment goes through, never from the app.
+      final plan = Plan.getPlanByType(planType);
+      final success = plan != null &&
+          await StripePaymentService().initiateCheckout(
+            planType: planType,
+            billingPeriod: _periodFor(plan),
+            userEmail: supabase.currentUser?.email ?? '',
+            userId: supabase.currentUserId ?? '',
+          );
+
+      if (!success) {
+        _showMessage(
+          "Couldn't open checkout. Check your connection and try again.",
+          color: Colors.red,
         );
+        return;
       }
+
+      _showMessage(
+        'Finish checkout in your browser. $planName turns on once payment goes through.',
+      );
+    } catch (e) {
+      debugPrint('Plan selection failed: $e');
+      _showMessage(
+        "Couldn't change your plan. Check your connection and try again.",
+        color: Colors.red,
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -164,17 +184,25 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
               ),
               const SizedBox(height: 12),
 
-              // Pricing
-              if (plan.getPrice(_selectedPeriod) > 0)
-                Text(
-                  _selectedPeriod == BillingPeriod.lifetime
-                      ? '\$${plan.getPrice(_selectedPeriod).toStringAsFixed(0)} lifetime'
-                      : '\$${plan.getPrice(_selectedPeriod).toStringAsFixed(0)}/month',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        color: AppTheme.primaryColor,
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
+              // Pricing. During the free beta no prices are shown.
+              if (_isFreeBeta)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primaryColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    'Free during beta',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: AppTheme.primaryColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                )
+              else
+                _buildPriceText(plan),
               const SizedBox(height: 12),
 
               // Features list
@@ -194,7 +222,7 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
                     ],
                   ),
                 );
-              }).toList(),
+              }),
 
               const SizedBox(height: 12),
 
@@ -236,6 +264,38 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
     );
   }
 
+  Widget _buildPriceText(Plan plan) {
+    final period = _periodFor(plan);
+    final price = plan.getPrice(period);
+    if (price <= 0) return const SizedBox.shrink();
+    final amount = '\$${price.toStringAsFixed(0)}';
+    final label =
+        period == BillingPeriod.lifetime ? '$amount lifetime' : '$amount/month';
+    final note = period != _selectedPeriod
+        ? (period == BillingPeriod.monthly
+            ? 'Monthly only'
+            : 'One-time purchase only')
+        : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                color: AppTheme.primaryColor,
+                fontWeight: FontWeight.bold,
+              ),
+        ),
+        if (note != null)
+          Text(
+            note,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final plans = Plan.getAllPlans();
@@ -252,67 +312,82 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
           children: [
             // Header
             Text(
-              'Choose the perfect plan for your needs',
+              'Choose the plan that fits how you work',
               style: Theme.of(context).textTheme.headlineSmall,
             ),
             const SizedBox(height: 8),
             Text(
-              'Switch or upgrade anytime. No long-term contracts.',
+              _isFreeBeta
+                  ? 'CoverTrack is free during beta. You can switch plans anytime.'
+                  : 'Switch or upgrade anytime. No long-term contracts.',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Colors.grey[600],
                   ),
             ),
             const SizedBox(height: 24),
 
-            // Billing period toggle
-            Center(
-              child: SegmentedButton<BillingPeriod>(
-                segments: const <ButtonSegment<BillingPeriod>>[
-                  ButtonSegment<BillingPeriod>(
-                    value: BillingPeriod.monthly,
-                    label: Text('Monthly'),
-                  ),
-                  ButtonSegment<BillingPeriod>(
-                    value: BillingPeriod.lifetime,
-                    label: Text('Lifetime'),
-                  ),
-                ],
-                selected: <BillingPeriod>{_selectedPeriod},
-                onSelectionChanged: _isProcessing
-                    ? null
-                    : (newSelection) {
-                        setState(() {
-                          _selectedPeriod = newSelection.first;
-                        });
-                      },
+            // Billing period toggle (not needed while everything is free)
+            if (!_isFreeBeta)
+              Center(
+                child: SegmentedButton<BillingPeriod>(
+                  segments: const <ButtonSegment<BillingPeriod>>[
+                    ButtonSegment<BillingPeriod>(
+                      value: BillingPeriod.monthly,
+                      label: Text('Monthly'),
+                    ),
+                    ButtonSegment<BillingPeriod>(
+                      value: BillingPeriod.lifetime,
+                      label: Text('Lifetime'),
+                    ),
+                  ],
+                  selected: <BillingPeriod>{_selectedPeriod},
+                  onSelectionChanged: _isProcessing
+                      ? null
+                      : (newSelection) {
+                          setState(() {
+                            _selectedPeriod = newSelection.first;
+                          });
+                        },
+                ),
               ),
-            ),
-            const SizedBox(height: 24),
+            if (!_isFreeBeta) const SizedBox(height: 24),
 
-            // Plans grid
+            // Every plan is always listed, whatever the billing period.
             ...plans.map((plan) {
-              // Only show plans that have a price for the selected billing period.
-              if (plan.getPrice(_selectedPeriod) <= 0) {
-                return const SizedBox.shrink();
-              }
               return Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: _buildPlanCard(plan),
               );
-            }).toList(),
+            }),
 
             // Footer message
             Container(
               margin: const EdgeInsets.only(top: 24),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.blue[50],
+                color: AppTheme.primaryColor.withValues(alpha: 0.06),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.blue[200]!),
+                border: Border.all(
+                  color: AppTheme.primaryColor.withValues(alpha: 0.25),
+                ),
               ),
-              child: Text(
-                'All plans include email support. Corporate plans include a dedicated account manager.',
-                style: Theme.of(context).textTheme.bodySmall,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Questions or problems? Send us a note.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const BugReportScreen(),
+                      ),
+                    ),
+                    child: const Text('Contact support'),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 24),

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:file_picker/file_picker.dart';
@@ -12,6 +13,7 @@ import '../models/analytics_model.dart';
 import '../models/session_model.dart';
 import '../models/user_model.dart';
 import '../services/supabase_service.dart';
+import '../utils/session_stats.dart';
 import '../widgets/app_ui.dart';
 
 class AnalyticsScreen extends StatefulWidget {
@@ -22,7 +24,8 @@ class AnalyticsScreen extends StatefulWidget {
 }
 
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
-  static const double _defaultSwathWidthMeters = 15 * 0.3048;
+  /// Above this many days the chart only plots days that had jobs.
+  static const int _maxZeroFilledDays = 92;
 
   UserProfile? _currentUser;
   bool _isLoading = true;
@@ -31,7 +34,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   List<TrackingSession> _sessions = [];
   List<WorkerStats> _workerStats = [];
-  SessionStats _summary = SessionStats.empty();
+  AnalyticsSummary _summary = AnalyticsSummary.empty();
+  DateTime _rangeFrom = SessionStats.rangeStart(29);
+  DateTime _rangeTo = DateTime.now();
 
   @override
   void initState() {
@@ -47,50 +52,77 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       final profile = await supabase.fetchCurrentUserProfile();
 
       if (!mounted) return;
-      if (profile == null || supabase.currentUserId == null) {
+      final userId = supabase.currentUserId;
+      if (profile == null || userId == null) {
         setState(() {
           _currentUser = null;
           _sessions = [];
           _workerStats = [];
-          _summary = SessionStats.empty();
+          _summary = AnalyticsSummary.empty();
           _isLoading = false;
         });
         return;
       }
 
+      // Local calendar days. The service sends these to the server as UTC.
       final range = _effectiveRange();
       final dateFrom =
           DateTime(range.start.year, range.start.month, range.start.day);
-      final dateTo =
-          DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59);
+      final dateTo = DateTime(
+          range.end.year, range.end.month, range.end.day, 23, 59, 59, 999);
 
       if (profile.role == 'corporate_admin') {
         final teamSessions = await supabase.fetchTeamSessions(
-          supabase.currentUserId!,
+          userId,
           dateFrom: dateFrom,
           dateTo: dateTo,
         );
-        final workers =
-            await supabase.fetchTeamWorkers(supabase.currentUserId!);
+        final workers = await supabase.fetchTeamWorkers(userId);
+        final ownSessions = await supabase.fetchUserSessions(
+          userId,
+          dateFrom: dateFrom,
+          dateTo: dateTo,
+        );
 
-        final mergedSessions = <TrackingSession>[];
+        // The admin's own jobs count too. A job can come back from both
+        // calls, so merge by id.
+        final byId = <String, TrackingSession>{};
         for (final sessions in teamSessions.values) {
-          mergedSessions.addAll(sessions);
+          for (final session in sessions) {
+            byId[session.id] = session;
+          }
+        }
+        for (final session in ownSessions) {
+          byId[session.id] = session;
+        }
+        final mergedSessions = byId.values.toList()
+          ..sort((a, b) => a.startTime.compareTo(b.startTime));
+
+        final sessionsByUser = <String, List<TrackingSession>>{};
+        for (final session in mergedSessions) {
+          sessionsByUser.putIfAbsent(session.userId, () => []).add(session);
         }
 
-        final workerStats = workers
-            .map((worker) =>
-                _buildWorkerStats(worker, teamSessions[worker.id] ?? []))
+        final people = <UserProfile>[
+          profile,
+          ...workers.where((worker) => worker.id != userId),
+        ];
+        final workerStats = people
+            .map((person) =>
+                _buildWorkerStats(person, sessionsByUser[person.id] ?? []))
+            .where((stat) => stat.workerId != userId || stat.sessionCount > 0)
             .toList()
           ..sort((a, b) =>
               b.averageCoveragePercent.compareTo(a.averageCoveragePercent));
 
+        if (!mounted) return;
         setState(() {
           _currentUser = profile;
-          _sessions = mergedSessions
-            ..sort((a, b) => a.startTime.compareTo(b.startTime));
+          _sessions = mergedSessions;
           _workerStats = workerStats;
-          _summary = _buildSessionStats(
+          _rangeFrom = dateFrom;
+          _rangeTo = dateTo;
+          _summary = _buildSummary(
             sessions: mergedSessions,
             dateFrom: dateFrom,
             dateTo: dateTo,
@@ -99,17 +131,20 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         });
       } else {
         final sessions = await supabase.fetchUserSessions(
-          supabase.currentUserId!,
+          userId,
           dateFrom: dateFrom,
           dateTo: dateTo,
         );
 
+        if (!mounted) return;
         setState(() {
           _currentUser = profile;
-          _sessions = sessions
+          _sessions = List<TrackingSession>.of(sessions)
             ..sort((a, b) => a.startTime.compareTo(b.startTime));
           _workerStats = [];
-          _summary = _buildSessionStats(
+          _rangeFrom = dateFrom;
+          _rangeTo = dateTo;
+          _summary = _buildSummary(
             sessions: sessions,
             dateFrom: dateFrom,
             dateTo: dateTo,
@@ -118,16 +153,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         });
       }
     } catch (e) {
+      debugPrint('Analytics load failed: $e');
       if (!mounted) return;
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        AppSnackBar.error('Failed to load analytics: $e'),
+        AppSnackBar.error(
+            "Couldn't load analytics. Pull down to try again."),
       );
     }
   }
 
   DateTimeRange _effectiveRange() {
-    if (_customRange != null) return _customRange!;
+    final custom = _customRange;
+    if (custom != null) return custom;
     return DateTimeRange(
       start: _selectedRange.getStartDate(),
       end: _selectedRange.getEndDate(),
@@ -136,11 +174,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Future<void> _pickCustomDateRange() async {
     final currentRange = _effectiveRange();
+    final now = DateTime.now();
+    final lastDate = DateTime(now.year, now.month, now.day);
+    final firstDate = DateTime(2020);
+    var initialStart = currentRange.start.isBefore(firstDate)
+        ? firstDate
+        : currentRange.start;
+    if (initialStart.isAfter(lastDate)) initialStart = lastDate;
+    var initialEnd =
+        DateTime(currentRange.end.year, currentRange.end.month, currentRange.end.day);
+    if (initialEnd.isAfter(lastDate)) initialEnd = lastDate;
+    if (initialEnd.isBefore(initialStart)) initialEnd = initialStart;
+
     final picked = await showDateRangePicker(
       context: context,
-      firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
-      initialDateRange: currentRange,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      initialDateRange: DateTimeRange(start: initialStart, end: initialEnd),
     );
 
     if (picked == null) return;
@@ -159,7 +209,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   String _buildCsvContent() {
     final buffer = StringBuffer();
     buffer.writeln(
-      'session_id,property_id,user_id,start_time,end_time,coverage_percent,path_points,swath_width_feet,overlap_percent,overlap_savings_estimate,partial_completion_reason',
+      'session_id,property_id,user_id,start_time,end_time,coverage_percent,acres_treated,distance_miles,path_points,swath_width_feet,overlap_percent,overlap_savings_estimate,partial_completion_reason',
     );
 
     for (final session in _sessions) {
@@ -167,9 +217,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         _csvEscape(session.id),
         _csvEscape(session.propertyId),
         _csvEscape(session.userId),
-        _csvEscape(session.startTime.toIso8601String()),
-        _csvEscape(session.endTime?.toIso8601String() ?? ''),
+        _csvEscape(session.startTime.toLocal().toIso8601String()),
+        _csvEscape(session.endTime?.toLocal().toIso8601String() ?? ''),
         session.coveragePercent?.toStringAsFixed(2) ?? '',
+        SessionStats.acresTreated(session).toStringAsFixed(3),
+        SessionStats.distanceMiles(session).toStringAsFixed(3),
         session.paths.length.toString(),
         session.swathWidthFeet?.toStringAsFixed(2) ?? '',
         session.overlapPercent?.toStringAsFixed(2) ?? '',
@@ -184,14 +236,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   Future<void> _exportCsv() async {
     final csv = _buildCsvContent();
     final fileName =
-        'analytics_export_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.csv';
+        'covertrack_analytics_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.csv';
 
     try {
       if (kIsWeb) {
         await Clipboard.setData(ClipboardData(text: csv));
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          AppSnackBar.info('CSV copied to clipboard (web fallback).'),
+          AppSnackBar.info('CSV copied to clipboard.'),
         );
         return;
       }
@@ -212,24 +264,24 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        AppSnackBar.success('CSV exported to $savePath'),
+        AppSnackBar.success('CSV saved.'),
       );
     } catch (_) {
       await Clipboard.setData(ClipboardData(text: csv));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        AppSnackBar.warning('Could not save file. CSV copied to clipboard.'),
+        AppSnackBar.warning("Couldn't save the file. CSV copied to clipboard."),
       );
     }
   }
 
-  SessionStats _buildSessionStats({
+  AnalyticsSummary _buildSummary({
     required List<TrackingSession> sessions,
     required DateTime dateFrom,
     required DateTime dateTo,
   }) {
     if (sessions.isEmpty) {
-      return SessionStats(
+      return AnalyticsSummary(
         totalSessions: 0,
         totalTrackedMinutes: 0,
         averageSessionMinutes: 0,
@@ -247,14 +299,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     for (final session in sessions) {
       totalMinutes += _sessionMinutes(session);
-      totalAcres += _sessionAcres(session);
+      totalAcres += SessionStats.acresTreated(session);
       if (session.coveragePercent != null) {
         coverageSum += session.coveragePercent!;
         coverageCount++;
       }
     }
 
-    return SessionStats(
+    return AnalyticsSummary(
       totalSessions: sessions.length,
       totalTrackedMinutes: totalMinutes,
       averageSessionMinutes: totalMinutes / sessions.length,
@@ -279,7 +331,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     for (final session in sessions) {
       totalMinutes += _sessionMinutes(session);
-      totalAcres += _sessionAcres(session);
+      totalAcres += SessionStats.acresTreated(session);
       if (session.coveragePercent != null) {
         coverageSum += session.coveragePercent!;
         coverageCount++;
@@ -298,120 +350,114 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
   }
 
+  /// Minutes a finished job ran. Unfinished jobs count as 0.
   double _sessionMinutes(TrackingSession session) {
-    if (session.endTime != null) {
-      return session.endTime!.difference(session.startTime).inSeconds / 60;
-    }
-
-    if (session.paths.length >= 2) {
-      return session.paths.last.timestamp
-              .difference(session.paths.first.timestamp)
-              .inSeconds /
-          60;
-    }
-
-    return 0;
+    final duration = SessionStats.duration(session);
+    if (duration == null) return 0;
+    return duration.inSeconds / 60;
   }
 
-  double _sessionAcres(TrackingSession session) {
-    final distanceKm = _pathDistanceMiles(session.paths) * 1.60934;
-    final coverage = session.coveragePercent ?? 0;
-
-    return SessionStats.calculateAcres(
-      distanceKm: distanceKm,
-      swathWidthMeters: _defaultSwathWidthMeters,
-      coveragePercent: coverage,
-    );
+  static DateTime _localDay(DateTime time) {
+    final local = time.toLocal();
+    return DateTime(local.year, local.month, local.day);
   }
 
-  double _pathDistanceMiles(List<TrackingPath> paths) {
-    if (paths.length < 2) return 0;
-
-    double totalMeters = 0;
-    for (var index = 0; index < paths.length - 1; index++) {
-      final current = paths[index];
-      final next = paths[index + 1];
-      final latDiff = current.latitude - next.latitude;
-      final lonDiff = current.longitude - next.longitude;
-      totalMeters +=
-          ((latDiff * latDiff) + (lonDiff * lonDiff)).sqrtApprox() * 111139;
-    }
-
-    return totalMeters / 1609.34;
+  /// Whole calendar days from [from] to [to], ignoring daylight saving.
+  static int _dayOffset(DateTime from, DateTime to) {
+    return DateTime.utc(to.year, to.month, to.day)
+        .difference(DateTime.utc(from.year, from.month, from.day))
+        .inDays;
   }
 
-  List<FlSpot> _buildAcresSpots() {
-    final daily = <DateTime, double>{};
+  /// First day shown on the chart. For "All Time" this is the first job.
+  DateTime _chartStartDay() {
+    final rangeStart = _localDay(_rangeFrom);
+    if (_sessions.isEmpty) return rangeStart;
+    final firstJobDay = _sessions
+        .map((s) => _localDay(s.startTime))
+        .reduce((a, b) => a.isBefore(b) ? a : b);
+    return firstJobDay.isAfter(rangeStart) && _customRange == null &&
+            _selectedRange == DateRange.allTime
+        ? firstJobDay
+        : rangeStart;
+  }
+
+  /// Number of days on the chart's x axis, counting from 0.
+  int _chartDaySpan(DateTime startDay) {
+    final endDay = _localDay(_rangeTo);
+    return math.max(0, _dayOffset(startDay, endDay));
+  }
+
+  /// Acres per local day. x is the day's offset from [startDay], so days
+  /// with no jobs leave a real gap (or a 0 for short ranges).
+  List<FlSpot> _buildAcresSpots(DateTime startDay) {
+    final daily = <int, double>{};
     for (final session in _sessions) {
-      final day = DateTime(session.startTime.year, session.startTime.month,
-          session.startTime.day);
-      daily.update(day, (value) => value + _sessionAcres(session),
-          ifAbsent: () => _sessionAcres(session));
+      final offset = _dayOffset(startDay, _localDay(session.startTime));
+      if (offset < 0) continue;
+      daily.update(offset, (value) => value + SessionStats.acresTreated(session),
+          ifAbsent: () => SessionStats.acresTreated(session));
+    }
+    if (daily.isEmpty) return const [];
+
+    final span = _chartDaySpan(startDay);
+    if (span <= _maxZeroFilledDays) {
+      return [
+        for (var day = 0; day <= span; day++)
+          FlSpot(day.toDouble(), daily[day] ?? 0),
+      ];
     }
 
-    final sortedDays = daily.keys.toList()..sort();
-    return List.generate(
-      sortedDays.length,
-      (index) => FlSpot(index.toDouble(), daily[sortedDays[index]] ?? 0),
-    );
-  }
-
-  List<String> _acresLabels() {
-    final days = <DateTime>[];
-    final unique = <DateTime, bool>{};
-
-    for (final session in _sessions) {
-      final day = DateTime(session.startTime.year, session.startTime.month,
-          session.startTime.day);
-      if (unique[day] != true) {
-        unique[day] = true;
-        days.add(day);
-      }
-    }
-
-    days.sort();
-    final formatter = DateFormat.Md();
-    return days.map(formatter.format).toList();
+    final offsets = daily.keys.toList()..sort();
+    return [
+      for (final offset in offsets) FlSpot(offset.toDouble(), daily[offset]!),
+    ];
   }
 
   Widget _buildDateRangePicker() {
     final range = _effectiveRange();
-    final rangeLabel =
-        '${DateFormat.yMMMd().format(range.start)} - ${DateFormat.yMMMd().format(range.end)}';
+    final rangeLabel = _customRange == null &&
+            _selectedRange == DateRange.allTime
+        ? 'Pick dates'
+        : '${DateFormat.MMMd().format(range.start)} - ${DateFormat.yMMMd().format(range.end)}';
 
     return AppCard(
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: DropdownButtonFormField<DateRange>(
-              initialValue: _selectedRange,
-              decoration: const InputDecoration(
-                labelText: 'Date Range',
-                border: InputBorder.none,
-              ),
-              items: DateRange.values
-                  .map(
-                    (range) => DropdownMenuItem<DateRange>(
-                      value: range,
-                      child: Text(range.label),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) async {
-                if (value == null) return;
-                setState(() {
-                  _selectedRange = value;
-                  _customRange = null;
-                });
-                await _loadAnalytics();
-              },
+          DropdownButtonFormField<DateRange>(
+            initialValue: _selectedRange,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Date Range',
+              border: InputBorder.none,
             ),
+            items: DateRange.values
+                .map(
+                  (range) => DropdownMenuItem<DateRange>(
+                    value: range,
+                    child: Text(range.label),
+                  ),
+                )
+                .toList(),
+            onChanged: (value) async {
+              if (value == null) return;
+              setState(() {
+                _selectedRange = value;
+                _customRange = null;
+              });
+              await _loadAnalytics();
+            },
           ),
-          const SizedBox(width: 12),
+          const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: _pickCustomDateRange,
             icon: const Icon(Icons.calendar_today_outlined),
-            label: Text(rangeLabel),
+            label: Text(
+              rangeLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ],
       ),
@@ -424,62 +470,82 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     required IconData icon,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Expanded(
-      child: AppCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: colorScheme.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: colorScheme.primary),
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
             ),
-            const SizedBox(height: 16),
-            Text(
+            child: Icon(icon, color: colorScheme.primary),
+          ),
+          const SizedBox(height: 16),
+          // Large numbers shrink to fit instead of overflowing on small
+          // phones.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
               value,
+              maxLines: 1,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              label,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildSummaryCards() {
-    return Row(
-      children: [
-        _buildStatCard(
-          label: 'Total Acres',
-          value: _summary.totalAcresCovered.toStringAsFixed(1),
-          icon: Icons.landscape_outlined,
-        ),
-        const SizedBox(width: 12),
-        _buildStatCard(
-          label: 'Average Coverage',
-          value: '${_summary.averageCoveragePercent.toStringAsFixed(1)}%',
-          icon: Icons.track_changes,
-        ),
-        const SizedBox(width: 12),
-        _buildStatCard(
-          label: 'Total Time',
-          value: _formatMinutes(_summary.totalTrackedMinutes),
-          icon: Icons.schedule,
-        ),
-      ],
+    final cards = [
+      _buildStatCard(
+        label: 'Total Acres',
+        value: _summary.totalAcresCovered.toStringAsFixed(1),
+        icon: Icons.landscape_outlined,
+      ),
+      _buildStatCard(
+        label: 'Average Coverage',
+        value: '${_summary.averageCoveragePercent.toStringAsFixed(1)}%',
+        icon: Icons.track_changes,
+      ),
+      _buildStatCard(
+        label: 'Total Time',
+        value: _formatMinutes(_summary.totalTrackedMinutes),
+        icon: Icons.schedule,
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = 12.0;
+        // Three across on wide screens, otherwise two per row.
+        final columns = constraints.maxWidth >= 520 ? 3 : 2;
+        final cardWidth =
+            (constraints.maxWidth - spacing * (columns - 1)) / columns;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (final card in cards) SizedBox(width: cardWidth, child: card),
+          ],
+        );
+      },
     );
   }
 
@@ -492,9 +558,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Widget _buildLineChart() {
-    final spots = _buildAcresSpots();
-    final labels = _acresLabels();
+    final startDay = _chartStartDay();
+    final span = _chartDaySpan(startDay);
+    final spots = _buildAcresSpots(startDay);
     final colorScheme = Theme.of(context).colorScheme;
+    final maxAcres =
+        spots.isEmpty ? 0.0 : spots.map((s) => s.y).reduce(math.max);
+    final labelInterval = math.max(1, (span / 4).ceil()).toDouble();
+    final labelFormat = DateFormat.Md();
 
     return AppCard(
       child: Column(
@@ -506,22 +577,24 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Daily covered acreage across the selected date range.',
+            'Acres treated each day in the selected range.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 18),
           SizedBox(
             height: 240,
             child: spots.isEmpty
-                ? _buildEmptyState(
-                    'No session data available for the selected range.')
+                ? _buildEmptyState('No jobs in this date range yet.')
                 : LineChart(
                     LineChartData(
+                      minX: 0,
+                      maxX: math.max(1, span).toDouble(),
                       minY: 0,
+                      // Leave room above the top point; avoid a 0 to 0 axis.
+                      maxY: maxAcres <= 0 ? 1 : null,
                       gridData: FlGridData(
                         show: true,
                         drawVerticalLine: false,
-                        horizontalInterval: 1,
                         getDrawingHorizontalLine: (_) => FlLine(
                           color:
                               colorScheme.outlineVariant.withValues(alpha: 0.4),
@@ -537,9 +610,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         leftTitles: AxisTitles(
                           sideTitles: SideTitles(
                             showTitles: true,
-                            reservedSize: 40,
+                            reservedSize: 44,
                             getTitlesWidget: (value, meta) => Text(
-                              value.toStringAsFixed(0),
+                              value.toStringAsFixed(1),
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
@@ -548,15 +621,22 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                           sideTitles: SideTitles(
                             showTitles: true,
                             reservedSize: 32,
+                            interval: labelInterval,
                             getTitlesWidget: (value, meta) {
-                              final index = value.toInt();
-                              if (index < 0 || index >= labels.length) {
+                              if (value < 0 ||
+                                  value > span ||
+                                  value != value.roundToDouble()) {
                                 return const SizedBox.shrink();
                               }
+                              final day = DateTime(
+                                startDay.year,
+                                startDay.month,
+                                startDay.day + value.round(),
+                              );
                               return Padding(
                                 padding: const EdgeInsets.only(top: 8),
                                 child: Text(
-                                  labels[index],
+                                  labelFormat.format(day),
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               );
@@ -567,7 +647,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                       lineBarsData: [
                         LineChartBarData(
                           spots: spots,
-                          isCurved: true,
+                          // Straight lines: curves can dip below 0 acres.
+                          isCurved: false,
                           barWidth: 3,
                           color: colorScheme.primary,
                           belowBarData: BarAreaData(
@@ -576,6 +657,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                           ),
                           dotData: FlDotData(
                             show: true,
+                            checkToShowDot: (spot, _) => spot.y > 0,
                             getDotPainter: (_, __, ___, ____) =>
                                 FlDotCirclePainter(
                               radius: 3.5,
@@ -608,14 +690,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Comparison of average completion by worker.',
+            'Average coverage for each person on your team.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 18),
           SizedBox(
             height: 240,
             child: _workerStats.isEmpty
-                ? _buildEmptyState('No worker analytics available yet.')
+                ? _buildEmptyState('No team jobs in this date range yet.')
                 : BarChart(
                     BarChartData(
                       minY: 0,
@@ -663,9 +745,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                                   .first;
                               return Padding(
                                 padding: const EdgeInsets.only(top: 8),
-                                child: Text(
-                                  label,
-                                  style: Theme.of(context).textTheme.bodySmall,
+                                child: SizedBox(
+                                  width: 64,
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall,
+                                  ),
                                 ),
                               );
                             },
@@ -709,7 +798,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           ),
           const SizedBox(height: 16),
           if (_workerStats.isEmpty)
-            _buildEmptyState('No worker sessions found in this range.')
+            _buildEmptyState('No team jobs in this date range yet.')
           else
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -787,6 +876,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           : RefreshIndicator(
               onRefresh: _loadAnalytics,
               child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.all(16),
                 children: [
                   _buildDateRangePicker(),
@@ -804,18 +894,5 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               ),
             ),
     );
-  }
-}
-
-extension on num {
-  double sqrtApprox() {
-    final value = toDouble();
-    if (value <= 0) return 0;
-
-    var guess = value;
-    for (var i = 0; i < 8; i++) {
-      guess = 0.5 * (guess + value / guess);
-    }
-    return guess;
   }
 }

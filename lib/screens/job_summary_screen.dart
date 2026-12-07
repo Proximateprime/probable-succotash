@@ -57,8 +57,10 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
   final Connectivity _connectivity = Connectivity();
   bool _isOffline = false;
   bool _isUploadingPhoto = false;
-  String? _photoUrl;
+  // Storage reference (ct-storage:...) of the uploaded photo.
+  String? _photoRef;
   String? _photoName;
+  Uint8List? _photoPreview;
 
   @override
   void initState() {
@@ -82,6 +84,30 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     return '${minutes}m ${remaining}s';
   }
 
+  Future<ImageSource?> _choosePhotoSource() {
+    return showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickAndUploadPhoto() async {
     if (_isUploadingPhoto) return;
 
@@ -93,30 +119,49 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Offline: photo upload requires internet connection.'),
+          content: Text("You're offline. Adding a photo needs an internet connection."),
         ),
       );
       return;
     }
 
-    final picked = await _imagePicker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 82,
-      maxWidth: 2048,
-    );
-    if (picked == null) return;
+    final source = await _choosePhotoSource();
+    if (source == null || !mounted) return;
+
+    XFile? picked;
+    try {
+      picked = await _imagePicker.pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 2048,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            source == ImageSource.camera
+                ? "Couldn't open the camera. Check that CoverTrack is allowed to use it."
+                : "Couldn't open your photos. Check that CoverTrack is allowed to use them.",
+          ),
+        ),
+      );
+      return;
+    }
+    if (picked == null || !mounted) return;
+    final photo = picked;
 
     setState(() {
       _isUploadingPhoto = true;
-      _photoName = picked.name;
+      _photoName = photo.name;
     });
 
     try {
-      final bytes = await picked.readAsBytes();
-      final ext = picked.name.contains('.')
-          ? picked.name.split('.').last.toLowerCase()
+      final bytes = await photo.readAsBytes();
+      final ext = photo.name.contains('.')
+          ? photo.name.split('.').last.toLowerCase()
           : 'jpg';
-      final url = await StorageService().uploadSessionPhoto(
+      final ref = await StorageService().uploadSessionPhoto(
         imageBytes: Uint8List.fromList(bytes),
         propertyId: widget.propertyId,
         sessionId: widget.sessionId,
@@ -124,14 +169,27 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       );
 
       if (!mounted) return;
-      if (url == null) {
+      if (ref == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Photo upload failed. Please retry.')),
+          const SnackBar(
+            content: Text("Couldn't upload the photo. Please try again."),
+          ),
         );
       } else {
-        setState(() => _photoUrl = url);
+        setState(() {
+          _photoRef = ref;
+          _photoPreview = Uint8List.fromList(bytes);
+        });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Photo uploaded successfully.')),
+          const SnackBar(content: Text('Photo added to this job.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Couldn't upload the photo. Please try again."),
+          ),
         );
       }
     } finally {
@@ -153,7 +211,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Job Summary - ${widget.propertyName}'),
+        title: const Text('Job Summary'),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -174,11 +232,11 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                         color: Colors.orange.withValues(alpha: 0.38)),
                   ),
                   child: const Text(
-                    'You are offline. Summary stays available; photo upload needs internet.',
+                    "You're offline. Your summary is still here, but adding a photo needs an internet connection.",
                   ),
                 ),
               Text(
-                'Job Summary - ${widget.propertyName}',
+                widget.propertyName,
                 style: Theme.of(context)
                     .textTheme
                     .headlineSmall
@@ -218,10 +276,22 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                         height: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.photo_camera_outlined),
-                label: Text(_photoUrl == null ? 'Add Photo' : 'Photo Added'),
+                    : const Icon(Icons.add_a_photo_outlined),
+                label: Text(_photoRef == null ? 'Add Photo' : 'Change Photo'),
               ),
-              if (_photoName != null)
+              if (_photoPreview != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.memory(
+                      _photoPreview!,
+                      height: 120,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                )
+              else if (_photoName != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text('Selected: $_photoName'),
@@ -240,7 +310,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                             generatePdf: true,
                             discard: false,
                             notes: _notesController.text.trim(),
-                            photoUrl: _photoUrl,
+                            photoUrl: _photoRef,
                           ),
                         );
                       },
@@ -250,21 +320,18 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: Colors.red.shade400),
-                        foregroundColor: Colors.red.shade600,
-                      ),
                       onPressed: () {
                         Navigator.of(context).pop(
                           JobSummaryResult(
                             generatePdf: false,
                             discard: true,
                             notes: _notesController.text.trim(),
-                            photoUrl: _photoUrl,
+                            photoUrl: _photoRef,
                           ),
                         );
                       },
-                      child: const Text('Discard'),
+                      // The job is already saved. This only skips the PDF.
+                      child: const Text('Skip PDF'),
                     ),
                   ),
                 ],

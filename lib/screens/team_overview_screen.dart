@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../models/property_model.dart';
 import '../models/user_model.dart';
 import '../services/supabase_service.dart';
+import 'plan_selection_screen.dart';
 import 'property_detail_screen.dart';
 
 class TeamOverviewScreen extends StatefulWidget {
@@ -19,6 +20,9 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
       {}; // id -> UserProfile for quick lookup
   bool _isLoading = true;
   bool _isSaving = false;
+  // False for anyone who isn't a company admin; they see an upgrade screen.
+  bool _isCompanyAdmin = true;
+  bool _loadFailed = false;
 
   @override
   void initState() {
@@ -56,10 +60,19 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
   }
 
   Future<void> _loadData() async {
-    try {
-      final supabase = context.read<SupabaseService>();
-      if (supabase.currentUserId == null) return;
+    final supabase = context.read<SupabaseService>();
+    final adminId = supabase.currentUserId;
+    if (adminId == null) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isCompanyAdmin = false;
+        });
+      }
+      return;
+    }
 
+    try {
       final profile = await supabase.fetchCurrentUserProfile();
       final role = (profile?.role ?? '').toLowerCase();
       final tier = UserProfile.normalizeTierValue(profile?.tier ?? '');
@@ -68,46 +81,153 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
 
       if (!isCorporateAdmin) {
         if (mounted) {
-          setState(() => _isLoading = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content: Text('Team Overview is for corporate admins.')),
-          );
+          setState(() {
+            _isLoading = false;
+            _isCompanyAdmin = false;
+          });
         }
         return;
       }
 
       // Fetch all properties owned by this admin
       final properties = await supabase.fetchUserProperties(
-        supabase.currentUserId!,
+        adminId,
         userRole: 'corporate_admin',
       );
 
-      // Fetch assignable workers (workers + solo professionals)
-      final workersList = await supabase.fetchAssignableWorkers();
+      // The team comes from the server: workers already on this admin's
+      // properties, plus workers who can be assigned.
+      final teamWorkers = await supabase.fetchTeamWorkers(adminId);
+      final assignable = await supabase.fetchAssignableWorkers();
 
-      // Build lookup map
       final workerMap = <String, UserProfile>{};
-      for (final worker in workersList) {
+      for (final worker in [...teamWorkers, ...assignable]) {
+        if (worker.id == adminId) continue;
         workerMap[worker.id] = worker;
       }
+      final workersList = workerMap.values.toList()
+        ..sort((a, b) => a.email.toLowerCase().compareTo(b.email.toLowerCase()));
 
       if (mounted) {
         setState(() {
           _properties = properties;
           _allWorkers = workersList;
           _workerMap = workerMap;
+          _isCompanyAdmin = true;
+          _loadFailed = false;
           _isLoading = false;
         });
       }
     } catch (e) {
+      debugPrint('Team overview load failed: $e');
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() {
+          _isLoading = false;
+          _loadFailed = true;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error loading team data: $e')),
+          const SnackBar(
+            content: Text(
+                "Couldn't load your team. Check your connection and try again."),
+          ),
         );
       }
     }
+  }
+
+  void _openPlans() {
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => PlanSelectionScreen(onPlanSelected: () {}),
+          ),
+        )
+        .then((_) {
+      if (!mounted) return;
+      setState(() => _isLoading = true);
+      _loadData();
+    });
+  }
+
+  Widget _buildMessageState({
+    required IconData icon,
+    required String title,
+    required String message,
+    Widget? action,
+  }) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 56, color: Theme.of(context).colorScheme.primary),
+            const SizedBox(height: 16),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context)
+                  .textTheme
+                  .titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            if (action != null) ...[
+              const SizedBox(height: 20),
+              action,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!_isCompanyAdmin) {
+      return _buildMessageState(
+        icon: Icons.groups_outlined,
+        title: 'Team features are for company accounts',
+        message:
+            'With a Corporate plan you can add your crew, assign properties and see team analytics.',
+        action: FilledButton.icon(
+          onPressed: _openPlans,
+          icon: const Icon(Icons.upgrade),
+          label: const Text('See Corporate plan'),
+        ),
+      );
+    }
+    if (_loadFailed && _properties.isEmpty) {
+      return _buildMessageState(
+        icon: Icons.cloud_off_outlined,
+        title: "Couldn't load your team",
+        message: 'Check your connection and try again.',
+        action: OutlinedButton.icon(
+          onPressed: () {
+            setState(() => _isLoading = true);
+            _loadData();
+          },
+          icon: const Icon(Icons.refresh),
+          label: const Text('Try again'),
+        ),
+      );
+    }
+    if (_properties.isEmpty) {
+      return _buildMessageState(
+        icon: Icons.home_work_outlined,
+        title: 'No properties yet',
+        message:
+            'Add a property from the dashboard, then come back here to assign your team to it.',
+      );
+    }
+    return _buildPropertyList();
   }
 
   Future<void> _updateAssignments(
@@ -125,7 +245,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
 
       // Update local state
       final idx = _properties.indexWhere((p) => p.id == propertyId);
-      if (idx >= 0) {
+      if (idx >= 0 && mounted) {
         final updatedProperty = Property(
           id: _properties[idx].id,
           name: _properties[idx].name,
@@ -157,7 +277,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('✓ Assignments updated'),
+            content: Text('Team assignments saved.'),
             duration: Duration(seconds: 1),
             backgroundColor: Colors.green,
           ),
@@ -166,7 +286,10 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error updating assignments: $e')),
+          const SnackBar(
+            content: Text(
+                "Couldn't save the assignments. Check your connection and try again."),
+          ),
         );
       }
     } finally {
@@ -196,7 +319,8 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
                 ),
                 const SizedBox(height: 16),
                 if (_allWorkers.isEmpty)
-                  const Text('No workers available',
+                  const Text(
+                      'No team members yet. Workers who join your company show up here.',
                       style: TextStyle(color: Colors.grey))
                 else ...[
                   Wrap(
@@ -256,168 +380,159 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
         title: const Text('Team Overview'),
         elevation: 0,
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _properties.isEmpty
-              ? const Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.inbox, size: 48, color: Colors.grey),
-                      SizedBox(height: 16),
-                      Text('No properties yet'),
-                    ],
-                  ),
-                )
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Summary stats
-                      _buildSummaryCards(),
-                      const SizedBox(height: 24),
-                      // Properties with assignments
-                      Text(
-                        'All Properties',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      ListView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _properties.length,
-                        itemBuilder: (context, index) {
-                          final property = _properties[index];
-                          final assignedWorkers = _assignedWorkersFor(property);
+      body: _buildBody(),
+    );
+  }
 
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () => _openPropertyDetail(property),
-                              child: Padding(
-                                padding: const EdgeInsets.all(16),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
-                                      children: [
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                property.name,
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .titleMedium,
-                                              ),
-                                              if (property.address != null)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                          top: 4),
-                                                  child: Text(
-                                                    property.address!,
-                                                    style: const TextStyle(
-                                                      fontSize: 12,
-                                                      color: Colors.grey,
-                                                    ),
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                        const Icon(Icons.chevron_right),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 12),
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.group,
-                                          size: 18,
-                                          color: Colors.blue,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          'Assigned Workers (${assignedWorkers.length})',
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    if (assignedWorkers.isEmpty)
-                                      const Text(
-                                        'No workers assigned',
-                                        style: TextStyle(
-                                          color: Colors.grey,
+  Widget _buildPropertyList() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Summary stats
+          _buildSummaryCards(),
+          const SizedBox(height: 24),
+          // Properties with assignments
+          Text(
+            'All Properties',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 12),
+          ListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _properties.length,
+            itemBuilder: (context, index) {
+              final property = _properties[index];
+              final assignedWorkers = _assignedWorkersFor(property);
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _openPropertyDetail(property),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment:
+                              MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    property.name,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium,
+                                  ),
+                                  if (property.address != null)
+                                    Padding(
+                                      padding:
+                                          const EdgeInsets.only(
+                                              top: 4),
+                                      child: Text(
+                                        property.address!,
+                                        style: const TextStyle(
                                           fontSize: 12,
+                                          color: Colors.grey,
                                         ),
-                                      )
-                                    else
-                                      ...assignedWorkers.map(
-                                        (worker) => Padding(
-                                          padding:
-                                              const EdgeInsets.only(bottom: 6),
-                                          child: Row(
-                                            children: [
-                                              CircleAvatar(
-                                                radius: 12,
-                                                child: Text(
-                                                  worker.email.isNotEmpty
-                                                      ? worker.email[0]
-                                                          .toUpperCase()
-                                                      : 'W',
-                                                  style: const TextStyle(
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 8),
-                                              Expanded(
-                                                child: Text(
-                                                  '${_workerDisplayName(worker)}  (${worker.email})',
-                                                  style: const TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w500,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    const SizedBox(height: 12),
-                                    SizedBox(
-                                      width: double.infinity,
-                                      child: OutlinedButton.icon(
-                                        onPressed: _isSaving
-                                            ? null
-                                            : () =>
-                                                _showAssignmentDialog(property),
-                                        icon: const Icon(Icons.edit),
-                                        label: const Text('Manage Workers'),
                                       ),
                                     ),
-                                  ],
-                                ),
+                                ],
                               ),
                             ),
-                          );
-                        },
-                      ),
-                    ],
+                            const Icon(Icons.chevron_right),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.group,
+                              size: 18,
+                              color: Colors.blue,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Assigned Workers (${assignedWorkers.length})',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        if (assignedWorkers.isEmpty)
+                          const Text(
+                            'No workers assigned',
+                            style: TextStyle(
+                              color: Colors.grey,
+                              fontSize: 12,
+                            ),
+                          )
+                        else
+                          ...assignedWorkers.map(
+                            (worker) => Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: 6),
+                              child: Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 12,
+                                    child: Text(
+                                      worker.email.isNotEmpty
+                                          ? worker.email[0]
+                                              .toUpperCase()
+                                          : 'W',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${_workerDisplayName(worker)}  (${worker.email})',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _isSaving
+                                ? null
+                                : () =>
+                                    _showAssignmentDialog(property),
+                            icon: const Icon(Icons.edit),
+                            label: const Text('Manage Workers'),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -431,106 +546,60 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
         )
         .length;
 
-    return Row(
-      children: [
-        Expanded(
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Total Properties',
-                    style: TextStyle(color: Colors.grey, fontSize: 12),
-                  ),
-                  Text(
-                    '${_properties.length}',
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
+    final stats = <({String label, int value, Color? color})>[
+      (label: 'Total Properties', value: _properties.length, color: null),
+      (label: 'Team Members', value: totalWorkers, color: null),
+      (
+        label: 'Assigned Properties',
+        value: propertiesWithWorkers,
+        color: Colors.green,
+      ),
+      (label: 'Active Workers', value: activeWorkers, color: Colors.deepPurple),
+    ];
+
+    // Two cards per row so the numbers fit on small phones.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = 12.0;
+        final cardWidth = (constraints.maxWidth - spacing) / 2;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (final stat in stats)
+              SizedBox(
+                width: cardWidth,
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          stat.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.grey, fontSize: 12),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${stat.value}',
+                          style: TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.bold,
+                            color: stat.color,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Assignable Workers',
-                    style: TextStyle(color: Colors.grey, fontSize: 12),
-                  ),
-                  Text(
-                    '$totalWorkers',
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Assigned Properties',
-                    style: TextStyle(color: Colors.grey, fontSize: 12),
-                  ),
-                  Text(
-                    '$propertiesWithWorkers',
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.green,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Active Workers',
-                    style: TextStyle(color: Colors.grey, fontSize: 12),
-                  ),
-                  Text(
-                    '$activeWorkers',
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.deepPurple,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
