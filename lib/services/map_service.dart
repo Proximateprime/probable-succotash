@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:logger/logger.dart';
 
@@ -36,9 +39,15 @@ class MapService {
       final hasPermission = await requestLocationPermission();
       if (!hasPermission) return null;
 
+      // A first fix can hang for a long time under trees or indoors, so give
+      // up after 10 seconds and let the live stream take over.
       return await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.best,
+        timeLimit: const Duration(seconds: 10),
       );
+    } on TimeoutException {
+      _logger.w('Get current position timed out after 10 seconds.');
+      return null;
     } catch (e) {
       _logger.e('Get current position error: $e');
       return null;
@@ -49,14 +58,23 @@ class MapService {
     int intervalSeconds = 3,
     int distanceFilterMeters = 0,
   }) {
-    return Geolocator.getPositionStream(
-      locationSettings: LocationSettings(
+    final LocationSettings settings;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      // Android honours an update interval; other platforms deliver fixes at
+      // their own cadence and rely on the distance filter.
+      settings = AndroidSettings(
         accuracy: LocationAccuracy.best,
         distanceFilter: distanceFilterMeters,
-        // Keep the stream alive continuously; intervalSeconds is handled by
-        // upstream filtering and platform cadence defaults.
-      ),
-    );
+        intervalDuration: Duration(seconds: intervalSeconds),
+      );
+    } else {
+      settings = LocationSettings(
+        accuracy: LocationAccuracy.best,
+        distanceFilter: distanceFilterMeters,
+      );
+    }
+
+    return Geolocator.getPositionStream(locationSettings: settings);
   }
 
   List<List<double>> generateCoveragePolygon(
@@ -68,9 +86,15 @@ class MapService {
     ], swathWidthFeet);
   }
 
+  /// Distance travelled in miles. The straight hop into a point that starts a
+  /// new segment (after a pause or GPS gap) is not counted.
   double calculateDistanceMiles(List<TrackingPath> paths) {
-    return pathDistanceMiles([
+    final gapStarts = <int>{
+      for (var i = 0; i < paths.length; i++)
+        if (paths[i].segmentStart) i,
+    };
+    return pathDistanceMilesWithGaps([
       for (final path in paths) GeoPoint(path.latitude, path.longitude),
-    ]);
+    ], gapStarts);
   }
 }

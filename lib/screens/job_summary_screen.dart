@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/network_status_service.dart';
 import '../services/storage_service.dart';
+import '../widgets/app_ui.dart';
 
 class JobSummaryResult {
   const JobSummaryResult({
@@ -57,8 +58,10 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
   final Connectivity _connectivity = Connectivity();
   bool _isOffline = false;
   bool _isUploadingPhoto = false;
-  String? _photoUrl;
+  // Storage reference (ct-storage:...) of the uploaded photo.
+  String? _photoRef;
   String? _photoName;
+  Uint8List? _photoPreview;
 
   @override
   void initState() {
@@ -82,6 +85,30 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     return '${minutes}m ${remaining}s';
   }
 
+  Future<ImageSource?> _choosePhotoSource() {
+    return showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _pickAndUploadPhoto() async {
     if (_isUploadingPhoto) return;
 
@@ -92,31 +119,46 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     if (!online) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Offline: photo upload requires internet connection.'),
-        ),
+        AppSnackBar.warning("You're offline. Adding a photo needs an internet connection."),
       );
       return;
     }
 
-    final picked = await _imagePicker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 82,
-      maxWidth: 2048,
-    );
-    if (picked == null) return;
+    final source = await _choosePhotoSource();
+    if (source == null || !mounted) return;
+
+    XFile? picked;
+    try {
+      picked = await _imagePicker.pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 2048,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        AppSnackBar.error(
+          source == ImageSource.camera
+              ? "Couldn't open the camera. Check that CoverTrack is allowed to use it."
+              : "Couldn't open your photos. Check that CoverTrack is allowed to use them.",
+        ),
+      );
+      return;
+    }
+    if (picked == null || !mounted) return;
+    final photo = picked;
 
     setState(() {
       _isUploadingPhoto = true;
-      _photoName = picked.name;
+      _photoName = photo.name;
     });
 
     try {
-      final bytes = await picked.readAsBytes();
-      final ext = picked.name.contains('.')
-          ? picked.name.split('.').last.toLowerCase()
+      final bytes = await photo.readAsBytes();
+      final ext = photo.name.contains('.')
+          ? photo.name.split('.').last.toLowerCase()
           : 'jpg';
-      final url = await StorageService().uploadSessionPhoto(
+      final ref = await StorageService().uploadSessionPhoto(
         imageBytes: Uint8List.fromList(bytes),
         propertyId: widget.propertyId,
         sessionId: widget.sessionId,
@@ -124,14 +166,23 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       );
 
       if (!mounted) return;
-      if (url == null) {
+      if (ref == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Photo upload failed. Please retry.')),
+          AppSnackBar.error("Couldn't upload the photo. Please try again."),
         );
       } else {
-        setState(() => _photoUrl = url);
+        setState(() {
+          _photoRef = ref;
+          _photoPreview = Uint8List.fromList(bytes);
+        });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Photo uploaded successfully.')),
+          const SnackBar(content: Text('Photo added to this job.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          AppSnackBar.error("Couldn't upload the photo. Please try again."),
         );
       }
     } finally {
@@ -147,129 +198,154 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     super.dispose();
   }
 
+  JobSummaryResult _result({required bool generatePdf, required bool discard}) {
+    return JobSummaryResult(
+      generatePdf: generatePdf,
+      discard: discard,
+      notes: _notesController.text.trim(),
+      photoUrl: _photoRef,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final potential = widget.potentialSavings;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Job Summary - ${widget.propertyName}'),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (_isOffline)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    color: Colors.orange.withValues(alpha: 0.14),
-                    border: Border.all(
-                        color: Colors.orange.withValues(alpha: 0.38)),
+    // System Back (and the app bar's back arrow) keeps the notes and photo
+    // and just skips the PDF, so nothing typed here is lost.
+    return PopScope<JobSummaryResult>(
+      canPop: false,
+      onPopInvokedWithResult: (bool didPop, JobSummaryResult? result) {
+        if (didPop) return;
+        Navigator.of(context).pop(
+          _result(generatePdf: false, discard: false),
+        );
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Job Summary'),
+        ),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_isOffline)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      color: Colors.orange.withValues(alpha: 0.14),
+                      border: Border.all(
+                          color: Colors.orange.withValues(alpha: 0.38)),
+                    ),
+                    child: const Text(
+                      "You're offline. Your summary is still here, but adding a photo needs an internet connection.",
+                    ),
                   ),
-                  child: const Text(
-                    'You are offline. Summary stays available; photo upload needs internet.',
-                  ),
+                Text(
+                  widget.propertyName,
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
-              Text(
-                'Job Summary - ${widget.propertyName}',
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 14),
-              _line('Acres covered', widget.acresCovered.toStringAsFixed(2)),
-              _line('Coverage %', '${widget.coveragePercent.toStringAsFixed(1)}%'),
-              _line('Time taken', _formatDuration(widget.timeTakenSeconds)),
-              _line('Estimated overlap %', '${widget.overlapPercent.toStringAsFixed(1)}%'),
-              _line(
-                'Estimated chemical used',
-                widget.estimatedChemicalUsed == null
-                    ? 'Unavailable'
-                    : '${widget.estimatedChemicalUsed!.toStringAsFixed(2)} ${widget.applicationRateUnit}',
-              ),
-              if (widget.overlapPercent > 15 && potential != null)
+                const SizedBox(height: 14),
+                _line('Acres covered', widget.acresCovered.toStringAsFixed(2)),
+                _line('Coverage %', '${widget.coveragePercent.toStringAsFixed(1)}%'),
+                _line('Time taken', _formatDuration(widget.timeTakenSeconds)),
+                _line('Estimated overlap %', '${widget.overlapPercent.toStringAsFixed(1)}%'),
                 _line(
-                  'Potential savings opportunity',
-                  '~\$${potential.toStringAsFixed(2)}',
+                  'Estimated chemical used',
+                  widget.estimatedChemicalUsed == null
+                      ? 'Unavailable'
+                      : '${widget.estimatedChemicalUsed!.toStringAsFixed(2)} ${widget.applicationRateUnit}',
                 ),
-              const SizedBox(height: 18),
-              TextField(
-                controller: _notesController,
-                maxLines: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Add Notes',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _isUploadingPhoto ? null : _pickAndUploadPhoto,
-                icon: _isUploadingPhoto
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.photo_camera_outlined),
-                label: Text(_photoUrl == null ? 'Add Photo' : 'Photo Added'),
-              ),
-              if (_photoName != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text('Selected: $_photoName'),
-                ),
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.green.shade700,
-                      ),
-                      onPressed: () {
-                        Navigator.of(context).pop(
-                          JobSummaryResult(
-                            generatePdf: true,
-                            discard: false,
-                            notes: _notesController.text.trim(),
-                            photoUrl: _photoUrl,
-                          ),
-                        );
-                      },
-                      child: const Text('Generate PDF'),
-                    ),
+                if (widget.overlapPercent > 15 && potential != null)
+                  _line(
+                    'Potential savings opportunity',
+                    '~\$${potential.toStringAsFixed(2)}',
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        side: BorderSide(color: Colors.red.shade400),
-                        foregroundColor: Colors.red.shade600,
-                      ),
-                      onPressed: () {
-                        Navigator.of(context).pop(
-                          JobSummaryResult(
-                            generatePdf: false,
-                            discard: true,
-                            notes: _notesController.text.trim(),
-                            photoUrl: _photoUrl,
-                          ),
-                        );
-                      },
-                      child: const Text('Discard'),
-                    ),
+                const SizedBox(height: 18),
+                TextField(
+                  controller: _notesController,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Add Notes',
+                    border: OutlineInputBorder(),
                   ),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: _isUploadingPhoto ? null : _pickAndUploadPhoto,
+                  icon: _isUploadingPhoto
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add_a_photo_outlined),
+                  label: Text(_photoRef == null ? 'Add Photo' : 'Change Photo'),
+                ),
+                if (_photoPreview != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.memory(
+                        _photoPreview!,
+                        height: 120,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  )
+                else if (_photoName != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text('Selected: $_photoName'),
+                  ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.green.shade700,
+                        ),
+                        // Wait for a photo upload to finish so it isn't left
+                        // out of the job and the PDF.
+                        onPressed: _isUploadingPhoto
+                            ? null
+                            : () {
+                                Navigator.of(context).pop(
+                                  _result(generatePdf: true, discard: false),
+                                );
+                              },
+                        child: const Text('Generate PDF'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _isUploadingPhoto
+                            ? null
+                            : () {
+                                Navigator.of(context).pop(
+                                  _result(generatePdf: false, discard: true),
+                                );
+                              },
+                        // The job is already saved. This only skips the PDF.
+                        child: const Text('Skip PDF'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

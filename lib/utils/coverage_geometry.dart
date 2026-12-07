@@ -39,6 +39,20 @@ double pathDistanceMiles(List<GeoPoint> points) {
   return totalMeters / 1609.34;
 }
 
+/// Like [pathDistanceMiles], but skips the hop into every index in
+/// [gapStarts]. Use it when a path has breaks (a pause or a GPS gap) whose
+/// straight-line bridge should not count as distance travelled.
+double pathDistanceMilesWithGaps(List<GeoPoint> points, Set<int> gapStarts) {
+  if (points.length < 2) return 0.0;
+
+  var totalMeters = 0.0;
+  for (var i = 0; i < points.length - 1; i++) {
+    if (gapStarts.contains(i + 1)) continue;
+    totalMeters += distanceMeters(points[i], points[i + 1]);
+  }
+  return totalMeters / 1609.34;
+}
+
 /// Closed swath polygon around [points]. Each vertex is `[latitude, longitude]`.
 ///
 /// Half of [swathWidthFeet] is offset to each side of the path. Half-width is

@@ -12,7 +12,6 @@ import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:logger/logger.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/property_model.dart';
@@ -22,7 +21,9 @@ import '../services/network_status_service.dart';
 import '../services/offline_session_service.dart';
 import '../services/supabase_service.dart';
 import '../services/weather_service.dart';
+import '../utils/local_storage_service.dart';
 import '../utils/map_tile_defaults.dart';
+import '../utils/session_stats.dart';
 import '../utils/theme_controller.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/dashboard_widgets.dart';
@@ -95,18 +96,39 @@ class _HomeDashboardState extends State<HomeDashboard> {
   // Search
   String _propertySearchQuery = '';
   bool _outdoorModeEnabled = false;
-  bool _keepScreenOnDuringJobs = true;
+
+  // Onboarding: guards against pushing the tutorial twice.
+  bool _onboardingOpen = false;
+  Future<void>? _onboardingFuture;
 
   @override
   void initState() {
     super.initState();
     _loadInteractionPrefs();
     _initConnectivityMonitoring();
-    _loadData();
-    _maybeFetchWeather();
+    _initialLoad();
     _loadPendingSessionCount();
     _startPendingSyncPoller();
     _attemptStartupSync();
+  }
+
+  /// First load. Weather asks for location permission, so it waits until
+  /// the tutorial (if shown) is closed instead of stacking an OS prompt on it.
+  Future<void> _initialLoad() async {
+    await _loadData();
+    // Still loading means there is no signed-in user and we are on our way
+    // to the login screen, so don't ask for location.
+    if (!mounted || _isLoading) return;
+    final onboarding = _onboardingFuture;
+    if (onboarding != null) {
+      try {
+        await onboarding;
+      } catch (_) {
+        // Weather still loads if the tutorial route fails.
+      }
+    }
+    if (!mounted) return;
+    await _maybeFetchWeather();
   }
 
   Future<void> _loadInteractionPrefs() async {
@@ -115,7 +137,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
       if (!mounted) return;
       setState(() {
         _outdoorModeEnabled = prefs.getBool('tracking_outdoor_mode') ?? false;
-        _keepScreenOnDuringJobs = prefs.getBool('tracking_keep_screen_on_jobs') ?? true;
       });
     } catch (_) {
       // Non-critical: defaults are fine if prefs fail to load.
@@ -126,7 +147,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('tracking_outdoor_mode', _outdoorModeEnabled);
-      await prefs.setBool('tracking_keep_screen_on_jobs', _keepScreenOnDuringJobs);
     } catch (_) {
       // Non-critical: preference will reload from default next launch.
     }
@@ -181,12 +201,25 @@ class _HomeDashboardState extends State<HomeDashboard> {
       final supabase = context.read<SupabaseService>();
       final userId = supabase.currentUserId;
       if (userId == null) {
-        Navigator.of(context).pushReplacementNamed('/login');
+        // Never navigate during initState/build; wait for the first frame.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          Navigator.of(context)
+              .pushNamedAndRemoveUntil('/login', (route) => false);
+        });
         return;
       }
 
       final profile = await supabase.ensureCurrentUserProfile();
-      final limit = await supabase.checkCurrentUserMapLimit();
+      // The map-limit check can throw when offline. It is only needed for
+      // the Add map button, so a failure must not block the whole dashboard.
+      MapLimitCheckResult? limit;
+      try {
+        limit = await supabase.checkCurrentUserMapLimit();
+      } catch (e) {
+        logger.w('Map limit check skipped: $e');
+        limit = _mapLimit;
+      }
       final refreshedProfile = await supabase.fetchCurrentUserProfile() ?? profile;
       final role = (refreshedProfile?.role ?? 'hobbyist').toLowerCase();
       final properties = await supabase.fetchUserProperties(
@@ -206,7 +239,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       Map<String, List<TrackingSession>> teamSessionsByWorker = {};
 
       final tierKey = _normalizedTier(refreshedProfile);
-      if (tierKey == 'corporate') {
+      if (tierKey == 'corporate' && role != 'worker') {
         teamWorkers = await supabase.fetchTeamWorkers(userId);
         teamSessionsByWorker = await supabase.fetchTeamSessions(
           userId,
@@ -225,12 +258,16 @@ class _HomeDashboardState extends State<HomeDashboard> {
         _teamSessionsByWorker = teamSessionsByWorker;
         _totalAcresTracked = _calculateTotalAcres(sessions);
         _isLoading = false;
+        _loadError = null;
       });
 
-      if (refreshedProfile?.hasSeenOnboarding == true && mounted) {
-        Future.microtask(() {
-          _showOnboarding(isFirstLogin: true);
-        });
+      // has_seen_onboarding == true means "still needs the tutorial".
+      // The local flag covers the case where the server write failed.
+      final shouldShowOnboarding = refreshedProfile?.hasSeenOnboarding == true &&
+          !_isOnboardingDismissedLocally(userId) &&
+          !_onboardingOpen;
+      if (shouldShowOnboarding && mounted) {
+        _onboardingFuture = _showOnboarding(isFirstLogin: true);
       }
 
       await _loadPendingSessionCount();
@@ -248,62 +285,62 @@ class _HomeDashboardState extends State<HomeDashboard> {
   Future<void> _showMapLimitUpgradeDialog(MapLimitCheckResult limit) async {
     if (!mounted) return;
 
-    final maxLabel = limit.maxMaps < 0 ? 'Unlimited' : '${limit.maxMaps}';
-    final message =
-        'Max maps reached for your tier - upgrade? (${limit.activeCount}/$maxLabel)';
+    final maxLabel = limit.maxMaps < 0 ? 'unlimited' : '${limit.maxMaps}';
+    final message = 'You are using ${limit.activeCount} of $maxLabel maps on '
+        'your plan. Upgrade to add more properties.';
 
-        await showDialog<void>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Map Limit Reached'),
-            content: Text(message),
-            actions: [
-              AppPrimaryButton(
-                label: 'Cancel',
-                onPressed: () => Navigator.of(context).pop(),
-                isDense: true,
-              ),
-              AppPrimaryButton(
-                label: 'Upgrade',
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  _openUpgradePlan();
-                },
-                isDense: false,
-              ),
-            ],
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Map limit reached'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+            child: const Text('Cancel'),
           ),
-        );
-  }
-  void _showOnboarding({bool isFirstLogin = true}) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (context) => OnboardingScreen(isFirstLogin: isFirstLogin),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              _openUpgradePlan();
+            },
+            style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+            child: const Text('Upgrade'),
+          ),
+        ],
       ),
     );
+  }
+
+  bool _isOnboardingDismissedLocally(String userId) {
+    try {
+      return LocalStorageService().isOnboardingDismissed(userId);
+    } catch (_) {
+      // Local storage not ready (tests or a failed init): rely on the server.
+      return false;
+    }
+  }
+
+  Future<void> _showOnboarding({bool isFirstLogin = true}) async {
+    if (_onboardingOpen || !mounted) return;
+    _onboardingOpen = true;
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (context) => OnboardingScreen(isFirstLogin: isFirstLogin),
+        ),
+      );
+    } finally {
+      _onboardingOpen = false;
+    }
   }
 
   Future<void> _reopenTutorial() async {
-    final supabase = context.read<SupabaseService>();
-    try {
-      await supabase.updateHasSeenOnboarding(true);
-    } catch (_) {
-      if (mounted) {
-        _showSnackBar(AppSnackBar.warning('Could not reset tutorial flag. Opening guide now.'));
-      }
-    }
-
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (context) => const OnboardingScreen(isFirstLogin: true),
-      ),
-    );
-
-    if (!mounted) return;
-    await _loadData();
+    // Re-watching is a replay only: it must not flip the server flag, or the
+    // tutorial would pop up again on every launch.
+    await _showOnboarding(isFirstLogin: false);
   }
 
   Future<void> _loadPendingSessionCount() async {
@@ -410,7 +447,10 @@ class _HomeDashboardState extends State<HomeDashboard> {
     try {
       final supabase = context.read<SupabaseService>();
       await supabase.signOut();
-      if (mounted) Navigator.of(context).pushReplacementNamed('/login');
+      if (mounted) {
+        Navigator.of(context)
+            .pushNamedAndRemoveUntil('/login', (route) => false);
+      }
     } catch (e) {
       if (!mounted) return;
       _showSnackBar(AppSnackBar.error('Sign out failed. Please try again.'));
@@ -497,16 +537,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     _persistInteractionPrefs();
                   },
                 ),
-                SwitchListTile.adaptive(
+                const ListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Keep screen on during jobs'),
-                  subtitle: const Text('Prevents display sleep while tracking'),
-                  value: _keepScreenOnDuringJobs,
-                  onChanged: (enabled) {
-                    setSheetState(() => _keepScreenOnDuringJobs = enabled);
-                    setState(() => _keepScreenOnDuringJobs = enabled);
-                    _persistInteractionPrefs();
-                  },
+                  leading: Icon(Icons.screen_lock_portrait_outlined),
+                  title: Text('Screen stays on during jobs.'),
+                  subtitle: Text(
+                      'CoverTrack keeps your display awake while tracking.'),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -532,7 +568,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 Align(
                   alignment: Alignment.centerRight,
                   child: AppPrimaryButton(
-                    label: 'Save Threshold',
+                    expand: false,
+                    label: 'Save threshold',
                     onPressed: isSavingOverlapThreshold
                         ? null
                         : () async {
@@ -555,6 +592,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                                     overlapThreshold: overlapThreshold,
                                     stripeCustomerId: profile.stripeCustomerId,
                                     createdAt: profile.createdAt,
+                                    firstLogin: profile.firstLogin,
+                                    hasSeenOnboarding:
+                                        profile.hasSeenOnboarding,
                                   );
                                 }
                               });
@@ -729,92 +769,165 @@ class _HomeDashboardState extends State<HomeDashboard> {
       await _loadData();
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Tier switched to $tierLabel for testing')),
-      );
+      _showSnackBar(
+          AppSnackBar.info('Tier switched to $tierLabel for testing'));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to switch tier: $e')),
-      );
+      _showSnackBar(AppSnackBar.error('Failed to switch tier: $e'));
     }
+  }
+
+  String _friendlyError(Object error) {
+    var text = error.toString().trim();
+    final lower = text.toLowerCase();
+    if (lower.contains('socket') ||
+        lower.contains('host lookup') ||
+        lower.contains('timeout') ||
+        lower.contains('timed out') ||
+        lower.contains('network') ||
+        lower.contains('connection')) {
+      return 'Check your internet connection and try again.';
+    }
+    if (text.startsWith('Exception: ')) {
+      text = text.substring('Exception: '.length);
+    }
+    // Raw database errors are not useful to a crew member.
+    if (text.isEmpty || lower.contains('postgrest')) {
+      return 'Please try again.';
+    }
+    return text;
   }
 
   void _showAddPropertyDialog() {
     final nameController = TextEditingController();
     final addressController = TextEditingController();
+    bool isSaving = false;
+    String? errorText;
 
-        showDialog(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Add New Property'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameController,
-                  decoration: const InputDecoration(labelText: 'Property Name'),
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          Future<void> submit() async {
+            if (isSaving) return;
+            final name = nameController.text.trim();
+            final address = addressController.text.trim();
+            if (name.isEmpty || address.isEmpty) {
+              setDialogState(() {
+                errorText = 'Please enter a name and an address.';
+              });
+              return;
+            }
+
+            setDialogState(() {
+              isSaving = true;
+              errorText = null;
+            });
+
+            try {
+              final supabase = context.read<SupabaseService>();
+              final limit = await supabase.checkCurrentUserMapLimit();
+              if (!dialogContext.mounted) return;
+              if (!limit.allowed) {
+                Navigator.of(dialogContext).pop();
+                await _showMapLimitUpgradeDialog(limit);
+                return;
+              }
+              final ownerId = supabase.currentUserId;
+              if (ownerId == null) {
+                throw Exception('You are signed out. Please sign in again.');
+              }
+              await supabase.createProperty(
+                name: name,
+                address: address,
+                ownerId: ownerId,
+              );
+              if (!dialogContext.mounted) return;
+              Navigator.of(dialogContext).pop();
+              if (!mounted) return;
+              _showSnackBar(AppSnackBar.success('Property added.'));
+              await _loadData();
+            } catch (e) {
+              if (!dialogContext.mounted) return;
+              setDialogState(() {
+                isSaving = false;
+                errorText = 'Could not add the property. ${_friendlyError(e)}';
+              });
+            }
+          }
+
+          // Back button can't close the dialog mid-save.
+          return PopScope(
+            canPop: !isSaving,
+            child: AlertDialog(
+              title: const Text('Add new property'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      enabled: !isSaving,
+                      textInputAction: TextInputAction.next,
+                      textCapitalization: TextCapitalization.words,
+                      decoration:
+                          const InputDecoration(labelText: 'Property name'),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: addressController,
+                      enabled: !isSaving,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => submit(),
+                      decoration: const InputDecoration(labelText: 'Address'),
+                    ),
+                    if (errorText != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        errorText!,
+                        style: TextStyle(
+                          color: Theme.of(dialogContext).colorScheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: addressController,
-                  decoration: const InputDecoration(labelText: 'Address'),
+              ),
+              actions: [
+                TextButton(
+                  onPressed:
+                      isSaving ? null : () => Navigator.of(dialogContext).pop(),
+                  style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: isSaving ? null : submit,
+                  style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+                  child: isSaving
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        )
+                      : const Text('Add property'),
                 ),
               ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-              AppPrimaryButton(
-                label: 'Add Property',
-                onPressed: () async {
-                  if (nameController.text.isEmpty ||
-                      addressController.text.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please fill all fields')),
-                    );
-                    return;
-                  }
-                  try {
-                    final supabase = context.read<SupabaseService>();
-                    final limit = await supabase.checkCurrentUserMapLimit();
-                    if (!limit.allowed) {
-                      await _showMapLimitUpgradeDialog(limit);
-                      return;
-                    }
-                    await supabase.createProperty(
-                      name: nameController.text,
-                      address: addressController.text,
-                      ownerId: supabase.currentUserId!,
-                    );
-                    if (mounted) {
-                      Navigator.pop(context);
-                      await _loadData();
-                    }
-                  } catch (e) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed to add property: $e')),
-                      );
-                    }
-                  }
-                },
-              ),
-            ],
-          ),
-        );
+          );
+        },
+      ),
+    );
   }
 
   void _startTrackingAction() {
     final mapProperties = _properties.where((p) => p.hasMapData()).toList();
     if (mapProperties.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No mapped properties yet. Add a map first.'),
-        ),
-      );
+      _showSnackBar(AppSnackBar.info(
+          'No mapped properties yet. Open a property and set its boundary first.'));
+      if (_properties.isNotEmpty) setState(() => _selectedIndex = 1);
       return;
     }
 
@@ -824,11 +937,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
     }
 
     setState(() => _selectedIndex = 1);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Pick a property below to start a new tracking job.'),
-      ),
-    );
+    _showSnackBar(
+        AppSnackBar.info('Pick a property below to start a new job.'));
   }
 
   Future<void> _resumeLastSessionAction() async {
@@ -868,34 +978,32 @@ class _HomeDashboardState extends State<HomeDashboard> {
           break;
         }
       }
-      if (property == null) {
-        _showSnackBar(
-          AppSnackBar.warning(
-              'Could not find the property for the saved draft.'),
-        );
-        return;
-      }
-      final resolvedProperty = property;
+      // The property may be missing from the list (offline, or the list
+      // hasn't loaded); the draft still has what tracking needs, and the
+      // tracking screen draws the zones saved with it.
+      final savedName = latest['property_name']?.toString().trim();
+      final propertyName = property?.name ??
+          (savedName != null && savedName.isNotEmpty ? savedName : 'Saved job');
 
       if (!mounted) return;
       await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => TrackingScreen(
-            propertyId: resolvedProperty.id,
+            propertyId: propertyId,
             sessionId: sessionId,
-            propertyName: resolvedProperty.name,
+            propertyName: propertyName,
             tankCapacityGallons:
                 (latest['tank_capacity_gallons'] as num?)?.toDouble() ??
-                    resolvedProperty.defaultTankCapacityGallons,
+                    property?.defaultTankCapacityGallons,
             applicationRatePerAcre:
                 (latest['application_rate_per_acre'] as num?)?.toDouble() ??
-                    resolvedProperty.applicationRatePerAcre,
+                    property?.applicationRatePerAcre,
             applicationRateUnit: latest['application_rate_unit']?.toString() ??
-                resolvedProperty.applicationRateUnit,
+                property?.applicationRateUnit,
             chemicalCostPerUnit:
                 (latest['chemical_cost_per_unit'] as num?)?.toDouble() ??
-                    resolvedProperty.chemicalCostPerUnit,
+                    property?.chemicalCostPerUnit,
             overlapThreshold:
                 (latest['overlap_threshold'] as num?)?.toDouble() ??
                     (_userProfile?.overlapThreshold ?? 25),
@@ -959,6 +1067,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
       MaterialPageRoute(builder: (_) => const TeamOverviewScreen()),
     ).then((_) => _loadData());
   }
+
+  bool get _isWorker => (_userProfile?.role ?? '').toLowerCase() == 'worker';
+
+  /// Corporate admin view (team tab, team stats). Workers never get it.
+  bool get _showCorporateView =>
+      !_isWorker && _normalizedTier(_userProfile) == 'corporate';
 
   String _normalizedTier(UserProfile? profile) {
     final tier = UserProfile.normalizeTierValue(profile?.tier ?? 'hobbyist');
@@ -1082,32 +1196,17 @@ class _HomeDashboardState extends State<HomeDashboard> {
   }
 
   double _estimateAcres(TrackingSession session) {
-    if (session.paths.length < 2) return 0;
-
-    const distance = Distance();
-    var distanceMeters = 0.0;
-
-    for (var i = 0; i < session.paths.length - 1; i++) {
-      final a = session.paths[i];
-      final b = session.paths[i + 1];
-      distanceMeters += distance.as(
-        LengthUnit.Meter,
-        LatLng(a.latitude, a.longitude),
-        LatLng(b.latitude, b.longitude),
-      );
-    }
-
-    const swathWidth = 2.0;
-    final coverageFactor = (session.coveragePercent ?? 100) / 100;
-    final areaSqMeters = distanceMeters * swathWidth * coverageFactor;
-    return areaSqMeters / 4046.86;
+    return SessionStats.acresTreated(session);
   }
 
   int _totalTrackedMinutes(List<TrackingSession> sessions) {
     var total = 0;
     for (final session in sessions) {
-      final end = session.endTime ?? DateTime.now();
-      total += end.difference(session.startTime).inMinutes;
+      // Unfinished jobs have no end time; counting them up to "now" would
+      // make the total grow forever.
+      final duration = SessionStats.duration(session);
+      if (duration == null) continue;
+      total += duration.inMinutes;
     }
     return total;
   }
@@ -1157,15 +1256,37 @@ class _HomeDashboardState extends State<HomeDashboard> {
     return !profile.canAddNewMap();
   }
 
-  Future<void> _handleAddMapPressed() async {
-    if (_isAddMapDisabledByTier()) {
-      final limit = _mapLimit ??
-          await context.read<SupabaseService>().checkCurrentUserMapLimit();
-      if (!mounted) return;
-      await _showMapLimitUpgradeDialog(limit);
-      return;
+  /// Shows the upgrade dialog when the plan's map limit is reached.
+  /// Returns true when the caller may go ahead.
+  Future<bool> _checkMapLimitOrShowUpgrade() async {
+    if (!_isAddMapDisabledByTier()) return true;
+    MapLimitCheckResult? limit = _mapLimit;
+    if (limit == null) {
+      try {
+        limit = await context.read<SupabaseService>().checkCurrentUserMapLimit();
+      } catch (_) {
+        if (mounted) {
+          _showSnackBar(AppSnackBar.warning(
+              'Could not check your plan right now. Please try again when you are online.'));
+        }
+        return false;
+      }
     }
+    if (!mounted) return false;
+    await _showMapLimitUpgradeDialog(limit);
+    return false;
+  }
+
+  Future<void> _handleAddMapPressed() async {
+    if (!await _checkMapLimitOrShowUpgrade()) return;
+    if (!mounted) return;
     _addMapAction();
+  }
+
+  Future<void> _handleAddPropertyPressed() async {
+    if (!await _checkMapLimitOrShowUpgrade()) return;
+    if (!mounted) return;
+    _showAddPropertyDialog();
   }
 
   double _averageCoveragePercent(List<TrackingSession> sessions) {
@@ -1174,10 +1295,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
     final total =
         covered.map((s) => s.coveragePercent!).fold<double>(0, (a, b) => a + b);
     return total / covered.length;
-  }
-
-  List<TrackingSession> _recentSessions({int max = 4}) {
-    return _allSessions.take(max).toList();
   }
 
   Future<void> _fetchWeather() async {
@@ -1270,10 +1387,12 @@ class _HomeDashboardState extends State<HomeDashboard> {
     if (code == 0) return Icons.wb_sunny;
     if (code <= 3) return Icons.cloud_outlined;
     if (code <= 48) return Icons.foggy;
-    if (code <= 55) return Icons.grain;
-    if (code <= 65) return Icons.water_drop_outlined;
-    if (code <= 77) return Icons.ac_unit;
-    if (code <= 82) return Icons.umbrella_outlined;
+    if (code <= 57) return Icons.grain; // drizzle, freezing drizzle
+    if (code <= 65) return Icons.water_drop_outlined; // rain
+    if (code <= 67) return Icons.ac_unit; // freezing rain
+    if (code <= 77) return Icons.ac_unit; // snow
+    if (code <= 82) return Icons.umbrella_outlined; // rain showers
+    if (code <= 86) return Icons.ac_unit; // snow showers
     return Icons.thunderstorm_outlined;
   }
 
@@ -1341,7 +1460,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
           children: [
             Row(
               children: [
-                Icon(_calcWeatherIcon(), size: 18, color: const Color(0xFF1565C0)),
+                Icon(_calcWeatherIcon(), size: 20, color: scheme.primary),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -1353,11 +1472,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.refresh, size: 16),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  icon: const Icon(Icons.refresh),
                   onPressed: _fetchWeather,
-                  tooltip: 'Retry weather fetch',
+                  tooltip: 'Refresh weather',
                 ),
               ],
             ),
@@ -1420,7 +1537,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
           ),
           TextButton.icon(
             onPressed: _fetchWeather,
-            icon: const Icon(Icons.refresh, size: 16),
+            style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+            icon: const Icon(Icons.refresh, size: 20),
             label: const Text('Retry'),
           ),
         ],
@@ -1432,7 +1550,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.06),
+        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
@@ -1853,19 +1971,32 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  value,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                // Scale down instead of breaking words on narrow phones.
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  label,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurface.withValues(alpha: 0.72),
-                        fontWeight: FontWeight.w700,
-                      ),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurface.withValues(alpha: 0.72),
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
                 ),
               ],
             ),
@@ -2052,7 +2183,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     }),
                     const SizedBox(height: 4),
                     Text(
-                      'Tap to see full activity log â†’',
+                      'Tap to see full activity log \u2192',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                             color: scheme.primary.withValues(alpha: 0.85),
                             fontWeight: FontWeight.w700,
@@ -2066,15 +2197,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
         ),
       ),
     );
-  }
-
-  String _lastSessionSummary() {
-    if (_allSessions.isEmpty) return 'No sessions yet';
-    final s = _allSessions.first;
-    final date = DateFormat('MMM d').format(s.startTime);
-    final coverage =
-        s.coveragePercent != null ? _formatPercent(s.coveragePercent!) : 'N/A';
-    return '$date - $coverage';
   }
 
   bool _shouldShowUpgradeNudge() {
@@ -2109,228 +2231,6 @@ class _HomeDashboardState extends State<HomeDashboard> {
     final max = profile.getMaxMaps();
     final maxLabel = max < 0 ? 'Unlimited' : '$max';
     return 'You\'re at $active/$maxLabel maps. Upgrade for unlimited maps?';
-  }
-
-  Future<void> _openProofPdf(TrackingSession session) async {
-    final proofUrl = session.proofPdfUrl;
-    if (proofUrl == null || proofUrl.isEmpty) {
-      _showSnackBar(
-          AppSnackBar.info('No proof PDF is available for this session yet.'));
-      return;
-    }
-
-    final uri = Uri.tryParse(proofUrl);
-    if (uri == null) {
-      _showSnackBar(AppSnackBar.error('The proof PDF link is invalid.'));
-      return;
-    }
-
-    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!launched && mounted) {
-      _showSnackBar(AppSnackBar.error('Could not open the proof PDF.'));
-    }
-  }
-
-  // ignore: unused_element
-  Widget _buildUnifiedHomeDashboard() {
-    final recent = _recentSessions();
-    final avgCoverage = _averageCoveragePercent(_allSessions);
-    final isCorporate = _normalizedTier(_userProfile) == 'corporate';
-
-    final quickActions = <Widget>[
-      _buildInteractiveQuickActionCard(
-        id: 'start_tracking',
-        title: 'Start New Tracking',
-        subtitle: 'Go to properties list',
-        icon: Icons.play_circle_outline_rounded,
-        color: _greenPrimary,
-        onTap: () => setState(() => _selectedIndex = 1),
-      ),
-      _buildInteractiveQuickActionCard(
-        id: 'add_map',
-        title: 'Add New Map',
-        subtitle: 'Import drone map files',
-        icon: Icons.add_a_photo_outlined,
-        color: _blueAccent,
-        onTap: _addMapAction,
-      ),
-      _buildInteractiveQuickActionCard(
-        id: 'resume_session',
-        title: 'Resume Last Session',
-        subtitle: 'Continue unfinished local draft',
-        icon: Icons.playlist_play_outlined,
-        color: const Color(0xFFFF9800),
-        onTap: _resumeLastSessionAction,
-      ),
-      _buildInteractiveQuickActionCard(
-        id: 'recent_sessions',
-        title: 'View Recent Sessions',
-        subtitle: 'Latest jobs and proof files',
-        icon: Icons.list_alt_rounded,
-        color: Colors.teal,
-        onTap: () => setState(() => _selectedIndex = 2),
-        child: recent.isEmpty
-            ? const Text('No jobs yet - start tracking!')
-            : Column(
-                children: recent.map((session) {
-                  final date = DateFormat('MMM d').format(session.startTime);
-                  final coverage = session.coveragePercent != null
-                      ? '${session.coveragePercent!.toStringAsFixed(0)}%'
-                      : 'N/A';
-                  return SessionPreviewRow(
-                    label: date,
-                    coverage: coverage,
-                    hasPdf: (session.proofPdfUrl ?? '').isNotEmpty,
-                    onViewPdf: () => _openProofPdf(session),
-                  );
-                }).toList(),
-              ),
-      ),
-      if (isCorporate)
-        _buildInteractiveQuickActionCard(
-          id: 'team_overview',
-          title: 'Team Overview',
-          subtitle: 'Assignments and crew stats',
-          icon: Icons.groups_2_outlined,
-          color: Colors.purple,
-          onTap: _openTeamOverview,
-        ),
-    ];
-
-    return RefreshIndicator(
-      onRefresh: _loadData,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
-        children: [
-          _buildHeroWithTexture(
-            DashboardHeroCard(
-              welcomeText: 'Welcome back, ${_displayName()}',
-              tierLabel: _tierLabel(),
-              activeMaps: _activeMapsLabel(),
-              lastJob: _lastSessionSummary(),
-              totalAcres: _formatAcres(_totalAcresTracked),
-            ),
-          ).animate().fadeIn(duration: 320.ms).slideY(begin: 0.05, end: 0),
-          const SizedBox(height: 14),
-          Card(
-            elevation: 0,
-            margin: EdgeInsets.zero,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Theme.of(context).colorScheme.surface,
-                    Theme.of(context)
-                        .colorScheme
-                        .primaryContainer
-                        .withValues(alpha: 0.32),
-                  ],
-                ),
-                border: Border.all(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .outline
-                      .withValues(alpha: 0.10),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Today at a glance',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Live map usage, acreage progress, and session quality without digging through tabs.',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onSurface
-                              .withValues(alpha: 0.72),
-                          height: 1.35,
-                        ),
-                  ),
-                  const SizedBox(height: 14),
-                  GridView.count(
-                    shrinkWrap: true,
-                    crossAxisCount: 2,
-                    childAspectRatio: 1.9,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
-                    physics: const NeverScrollableScrollPhysics(),
-                    children: [
-                      DashboardStatBox(
-                        label: 'Active maps',
-                        value: _activeMapsLabel(),
-                        icon: Icons.map_outlined,
-                        color: _greenPrimary,
-                      ),
-                      DashboardStatBox(
-                        label: 'Total acres tracked',
-                        value: _formatAcres(_totalAcresTracked),
-                        icon: Icons.crop_square_outlined,
-                        color: _blueAccent,
-                      ),
-                      DashboardStatBox(
-                        label: 'Average coverage',
-                        value: '${avgCoverage.toStringAsFixed(0)}%',
-                        icon: Icons.track_changes_outlined,
-                        color: Colors.teal,
-                      ),
-                      DashboardStatBox(
-                        label: 'Last session',
-                        value: _lastSessionSummary(),
-                        icon: Icons.schedule_outlined,
-                        color: Colors.deepPurple,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          )
-              .animate()
-              .fadeIn(delay: 80.ms, duration: 300.ms)
-              .slideY(begin: 0.04, end: 0),
-          const SizedBox(height: 14),
-          const DashboardSectionHeader(title: 'Quick Actions'),
-          const SizedBox(height: 10),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: quickActions.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              childAspectRatio: 0.92,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-            ),
-            itemBuilder: (context, index) {
-              return quickActions[index]
-                  .animate(delay: (70 * index).ms)
-                  .fadeIn(duration: 280.ms)
-                  .slideY(begin: 0.05, end: 0);
-            },
-          ),
-          if (_shouldShowUpgradeNudge()) ...[
-            const SizedBox(height: 14),
-            UpgradeNudgeCard(
-              message: _upgradeNudgeMessage(),
-              onSeePlans: _openUpgradePlan,
-            ).animate().fadeIn(delay: 180.ms, duration: 280.ms),
-          ],
-        ],
-      ),
-    );
   }
 
   Widget _buildHeroWithTexture(Widget child) {
@@ -2526,13 +2426,18 @@ class _HomeDashboardState extends State<HomeDashboard> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.86),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
                           borderRadius: BorderRadius.circular(999),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Only 1 map allowed',
                           style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w700),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Theme.of(context).colorScheme.onSurface,
+                          ),
                         ),
                       ),
                     ],
@@ -2611,13 +2516,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   Text(property.address ?? 'No address'),
                   const SizedBox(height: 12),
                   AppPrimaryButton(
-                    label: 'Start Tracking',
-                    icon: Icons.play_arrow,
+                    label: 'Open property',
+                    icon: Icons.arrow_forward,
                     onPressed: () => _openProperty(property),
                   ),
                   if (_sessionsForProperty(property.id).isEmpty) ...[
                     const SizedBox(height: 10),
-                    const Text('No jobs yet - start tracking!'),
+                    const Text(
+                        'No jobs yet. Open the property and tap Start to begin.'),
                   ],
                 ],
               ],
@@ -2679,7 +2585,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: DashboardStatBox(
-                          label: 'Recent sessions',
+                          label: 'Total jobs',
                           value: '${_allSessions.length}',
                           icon: Icons.timelapse_outlined,
                           color: _blueAccent,
@@ -2762,8 +2668,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
               ),
               _buildInteractiveQuickActionCard(
                 id: 'solo_recent_jobs',
-                title: 'View Recent Jobs',
-                subtitle: 'Latest sessions with coverage',
+                title: 'View analytics',
+                subtitle: 'Your latest jobs and coverage',
                 icon: Icons.list_alt_rounded,
                 color: Colors.teal,
                 onTap: () => setState(() => _selectedIndex = 2),
@@ -2965,8 +2871,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     SizedBox(
                       width: double.infinity,
                       child: AppPrimaryButton(
-                        label: 'Start Tracking on This Property',
-                        icon: Icons.play_arrow,
+                        label: 'Open property',
+                        icon: Icons.arrow_forward,
                         onPressed: () => _openProperty(property),
                       ),
                     ),
@@ -3073,7 +2979,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         children: [
           TileLayer(
             urlTemplate:
-                'https://mt.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+                'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
             userAgentPackageName: MapTileDefaults.userAgent,
             errorImage: MapTileDefaults.offlineTileImage,
             evictErrorTileStrategy:
@@ -3347,26 +3253,19 @@ class _HomeDashboardState extends State<HomeDashboard> {
           ),
         ),
         const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: AppPrimaryButton(
-                label: 'Add New Property',
-                icon: Icons.add_business_outlined,
-                onPressed: _showAddPropertyDialog,
-                isDense: true,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: AppPrimaryButton(
-                label: 'Assign Workers',
-                icon: Icons.group_add_outlined,
-                onPressed: _openTeamOverview,
-                isDense: true,
-              ),
-            ),
-          ],
+        // Stacked so the labels never get cut off on narrow phones.
+        AppPrimaryButton(
+          label: 'Add new property',
+          icon: Icons.add_business_outlined,
+          onPressed: _handleAddPropertyPressed,
+          isDense: true,
+        ),
+        const SizedBox(height: 10),
+        AppPrimaryButton(
+          label: 'Assign workers',
+          icon: Icons.group_add_outlined,
+          onPressed: _openTeamOverview,
+          isDense: true,
         ),
       ],
     );
@@ -3429,11 +3328,113 @@ class _HomeDashboardState extends State<HomeDashboard> {
   }
 
   Widget _buildTierDashboardTab() {
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: _buildTierDashboardBody(),
+    );
+  }
+
+  Widget _buildTierDashboardBody() {
+    // Workers check first: they must never see upsell or add-map screens.
+    if (_isWorker) return _buildWorkerHome();
     final tier = _normalizedTier(_userProfile);
     if (tier == 'corporate') return _buildCorporateDashboard();
     if (tier == 'individual_large_land') return _buildLargeLandDashboard();
     if (tier == 'solo_professional') return _buildSoloDashboard();
     return _buildHobbyDashboard();
+  }
+
+  /// Simple home for crew members: just the properties they were assigned.
+  Widget _buildWorkerHome() {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+      children: [
+        Text(
+          'Hi, ${_displayName()}',
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Your assigned properties',
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: scheme.onSurface.withValues(alpha: 0.75),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (_properties.isEmpty)
+          const DashboardEmptyStateCard(
+            title: 'No properties assigned yet.',
+            subtitle: 'Ask your manager to assign you one. Pull down to refresh.',
+            icon: Icons.assignment_ind_outlined,
+          )
+        else
+          ..._properties.map((property) {
+            return Card(
+              elevation: 2,
+              margin: const EdgeInsets.only(bottom: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.home_work_outlined,
+                            color: scheme.primary, size: 28),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                property.name,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              if ((property.address ?? '').isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  property.address!,
+                                  style: theme.textTheme.bodyMedium,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (!property.hasMapData()) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'This property has no map yet.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurface.withValues(alpha: 0.7),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    AppPrimaryButton(
+                      label: 'Open to start job',
+                      icon: Icons.play_arrow,
+                      onPressed: () => _openProperty(property),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
+    );
   }
 
   Widget _buildPropertiesTab() {
@@ -3457,17 +3458,21 @@ class _HomeDashboardState extends State<HomeDashboard> {
         children: [
           DashboardSectionHeader(
             title: 'Properties (${_properties.length})',
-            trailing: Tooltip(
-              message: addDisabled
-                  ? 'Max maps reached for your tier - upgrade?'
-                  : 'Add a new property',
-              child: AppPrimaryButton(
-                label: 'Add',
-                icon: Icons.add,
-                onPressed: addDisabled ? null : _showAddPropertyDialog,
-                isDense: true,
-              ),
-            ),
+            trailing: _isWorker
+                ? null
+                : Tooltip(
+                    message: addDisabled
+                        ? 'Map limit reached. Tap to see upgrade options.'
+                        : 'Add a new property',
+                    child: AppPrimaryButton(
+                      label: 'Add',
+                      icon: Icons.add,
+                      // Stays enabled: at the limit it explains how to upgrade.
+                      onPressed: _handleAddPropertyPressed,
+                      isDense: true,
+                      expand: false,
+                    ),
+                  ),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -3492,14 +3497,20 @@ class _HomeDashboardState extends State<HomeDashboard> {
             onChanged: (q) => setState(() => _propertySearchQuery = q),
           ),
           const SizedBox(height: 12),
-          if (_properties.isEmpty)
+          if (_properties.isEmpty && _isWorker)
+            const DashboardEmptyStateCard(
+              title: 'No properties assigned yet.',
+              subtitle: 'Ask your manager to assign you one.',
+              icon: Icons.assignment_ind_outlined,
+            )
+          else if (_properties.isEmpty)
             DashboardEmptyStateCard(
-              title: 'No maps yet. Add one to get started.',
+              title: 'No properties yet. Add one to get started.',
               subtitle:
-                  'Import your first property map to unlock tracking, proof, and guidance.',
+                  'Add your first property to unlock tracking, proof, and guidance.',
               icon: Icons.map_outlined,
-              actionLabel: 'Add Map',
-              onAction: addDisabled ? null : _showAddPropertyDialog,
+              actionLabel: 'Add property',
+              onAction: _handleAddPropertyPressed,
             )
           else if (visible.isEmpty)
             const DashboardEmptyStateCard(
@@ -3596,6 +3607,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
     final sessionCount = _allSessions.length;
     final avgCoverage = _averageCoveragePercent(_allSessions);
 
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: _buildAnalyticsList(sessionCount, avgCoverage),
+    );
+  }
+
+  Widget _buildAnalyticsList(int sessionCount, double avgCoverage) {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
@@ -3605,7 +3623,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
           spacing: 10,
           runSpacing: 10,
           children: [
-            _metricCard('Sessions', '$sessionCount', Icons.timeline_outlined),
+            _metricCard('Jobs', '$sessionCount', Icons.timeline_outlined),
             _metricCard('Avg Coverage', _formatPercent(avgCoverage),
                 Icons.track_changes_outlined),
             _metricCard('Acres', _formatAcres(_totalAcresTracked),
@@ -3821,7 +3839,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Account actions, product info, and upgrade paths collected in one place.',
+                  'Account, settings, and app info in one place.',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Theme.of(context)
                             .colorScheme
@@ -3837,7 +3855,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         const SizedBox(height: 12),
         _buildMoreActionCard(
           icon: Icons.info_outline,
-          title: 'About SprayMap Pro',
+          title: 'About CoverTrack',
           subtitle: 'Read product details and platform capabilities.',
           onTap: () => Navigator.pushNamed(context, '/about'),
         ),
@@ -3848,13 +3866,15 @@ class _HomeDashboardState extends State<HomeDashboard> {
           subtitle: 'Theme and dashboard preferences.',
           onTap: _showSettingsSheet,
         ),
-        const SizedBox(height: 10),
-        _buildMoreActionCard(
-          icon: Icons.star_outline,
-          title: 'Upgrade Plan',
-          subtitle: 'Unlock higher map limits and team features.',
-          onTap: _openUpgradePlan,
-        ),
+        if (!_isWorker) ...[
+          const SizedBox(height: 10),
+          _buildMoreActionCard(
+            icon: Icons.star_outline,
+            title: 'Upgrade plan',
+            subtitle: 'Unlock higher map limits and team features.',
+            onTap: _openUpgradePlan,
+          ),
+        ],
         const SizedBox(height: 10),
         _buildMoreActionCard(
           icon: Icons.logout,
@@ -3868,6 +3888,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
   Widget _buildDashboardBackdrop({required Widget child}) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Stack(
       children: [
@@ -3877,11 +3898,21 @@ class _HomeDashboardState extends State<HomeDashboard> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [
-                  scheme.surface,
-                  const Color(0xFFF2F8F1),
-                  const Color(0xFFEAF3E4),
-                ],
+                colors: isDark
+                    ? [
+                        scheme.surface,
+                        Color.alphaBlend(
+                            scheme.primary.withValues(alpha: 0.04),
+                            scheme.surface),
+                        Color.alphaBlend(
+                            scheme.primary.withValues(alpha: 0.08),
+                            scheme.surface),
+                      ]
+                    : [
+                        scheme.surface,
+                        const Color(0xFFF2F8F1),
+                        const Color(0xFFEAF3E4),
+                      ],
               ),
             ),
           ),
@@ -4002,8 +4033,124 @@ class _HomeDashboardState extends State<HomeDashboard> {
     );
   }
 
+  Widget _buildOfflineBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      child: Card(
+        elevation: 2,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.cloud_off_outlined,
+                  size: 16,
+                  color: Colors.red,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'You are offline. Jobs are saved on this phone and sync later.',
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPendingBanner() {
+    final parts = <String>[
+      if (_pendingSessionCount == 1) '1 job waiting to sync',
+      if (_pendingSessionCount > 1) '$_pendingSessionCount jobs waiting to sync',
+      if (_failedSessionCount == 1) '1 job failed to sync',
+      if (_failedSessionCount > 1) '$_failedSessionCount jobs failed to sync',
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      child: Card(
+        elevation: 2,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          // Wrap so the buttons move to a new line with large text.
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(
+                      Icons.cloud_upload_outlined,
+                      size: 16,
+                      color: Colors.orange,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      parts.join('. '),
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelLarge
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              FilledButton.tonal(
+                onPressed: _isSyncingPendingSessions
+                    ? null
+                    : () => _syncPendingSessions(),
+                style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+                child: const Text('Sync now'),
+              ),
+              if (_failedSessionCount > 0)
+                TextButton(
+                  onPressed:
+                      _isSyncingPendingSessions ? null : _retryFailedSessions,
+                  style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
+                  child: const Text('Retry failed'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTabBody() {
-    final isCorporate = _normalizedTier(_userProfile) == 'corporate';
+    final isCorporate = _showCorporateView;
 
     if (_selectedIndex == 0) return _buildTierDashboardTab();
     if (_selectedIndex == 1) return _buildPropertiesTab();
@@ -4022,7 +4169,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
   @override
   Widget build(BuildContext context) {
     final initial = (_userProfile?.email ?? 'U').trim();
-    final isCorporate = _normalizedTier(_userProfile) == 'corporate';
+    final isCorporate = _showCorporateView;
     final navItems = isCorporate ? 5 : 4;
     final currentIndex =
         _selectedIndex >= navItems ? navItems - 1 : _selectedIndex;
@@ -4051,7 +4198,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
           children: [
             Icon(Icons.spa_outlined),
             SizedBox(width: 8),
-            Text('SprayMap Pro'),
+            Text('CoverTrack'),
           ],
         ),
         actions: [
@@ -4112,8 +4259,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     value: 'switch_tier_dev',
                     child: Text('Switch Tier (Dev Only)'),
                   ),
-                const PopupMenuItem(
-                    value: 'upgrade', child: Text('Upgrade plan')),
+                if (!_isWorker)
+                  const PopupMenuItem(
+                      value: 'upgrade', child: Text('Upgrade plan')),
                 const PopupMenuDivider(),
                 const PopupMenuItem(value: 'sign_out', child: Text('Sign out')),
               ];
@@ -4146,17 +4294,21 @@ class _HomeDashboardState extends State<HomeDashboard> {
                           const Icon(Icons.cloud_off, size: 48, color: Colors.grey),
                           const SizedBox(height: 16),
                           Text(
-                            'Something went wrong',
+                            'Could not load your dashboard',
+                            textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Unable to load your dashboard. Check your connection and try again.',
+                            'Check your internet connection, then tap Retry.',
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
                           const SizedBox(height: 20),
                           ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(120, 48),
+                            ),
                             onPressed: () {
                               setState(() {
                                 _isLoading = true;
@@ -4171,120 +4323,26 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       ),
                     ),
                   )
-                : Stack(
-                children: [
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    child: KeyedSubtree(
-                      key: ValueKey<String>(
-                        '${_selectedIndex}_${_normalizedTier(_userProfile)}',
+                : Column(
+                    children: [
+                      // Banners sit above the content instead of covering it.
+                      if (_isOfflineMode) _buildOfflineBanner(),
+                      if (_selectedIndex == 0 &&
+                          (_pendingSessionCount > 0 || _failedSessionCount > 0))
+                        _buildPendingBanner(),
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          child: KeyedSubtree(
+                            key: ValueKey<String>(
+                              '${_selectedIndex}_${_normalizedTier(_userProfile)}_$_isWorker',
+                            ),
+                            child: _buildTabBody(),
+                          ),
+                        ),
                       ),
-                      child: _buildTabBody(),
-                    ),
+                    ],
                   ),
-                  if (_isOfflineMode)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      top: 10,
-                      child: Card(
-                        elevation: 2,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 26,
-                                height: 26,
-                                decoration: BoxDecoration(
-                                  color: Colors.red.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Icon(
-                                  Icons.cloud_off_outlined,
-                                  size: 16,
-                                  color: Colors.red,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Offline Mode - sessions are saved locally',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .labelLarge
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (_selectedIndex == 0 && (_pendingSessionCount > 0 || _failedSessionCount > 0))
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      top: _isOfflineMode ? 64 : 10,
-                      child: Card(
-                        elevation: 2,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 26,
-                                height: 26,
-                                decoration: BoxDecoration(
-                                  color: Colors.orange.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Icon(
-                                  Icons.cloud_off_outlined,
-                                  size: 16,
-                                  color: Colors.orange,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Pending: $_pendingSessionCount | Failed: $_failedSessionCount',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .labelLarge
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                              ),
-                              FilledButton.tonal(
-                                onPressed: _isSyncingPendingSessions
-                                    ? null
-                                    : () => _syncPendingSessions(),
-                                child: const Text('Sync Now'),
-                              ),
-                              if (_failedSessionCount > 0) ...[
-                                const SizedBox(width: 6),
-                                TextButton(
-                                  onPressed: _isSyncingPendingSessions
-                                      ? null
-                                      : _retryFailedSessions,
-                                  child: const Text('Retry Failed'),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
       ),
       bottomNavigationBar: ClipRRect(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
@@ -4297,7 +4355,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             type: BottomNavigationBarType.fixed,
             currentIndex: currentIndex,
             elevation: 4,
-            selectedItemColor: _greenPrimary,
+            selectedItemColor: Theme.of(context).colorScheme.primary,
             unselectedItemColor: Colors.grey,
             showSelectedLabels: true,
             showUnselectedLabels: true,

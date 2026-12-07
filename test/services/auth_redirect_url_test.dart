@@ -28,6 +28,7 @@ void main() {
       DbNames.incrementActiveMaps,
       DbNames.checkMapLimit,
       DbNames.checkUserCanAddMap,
+      DbNames.findWorkerByEmail,
     ];
     for (final n in names) {
       expect(n.startsWith('ct_'), isTrue, reason: n);

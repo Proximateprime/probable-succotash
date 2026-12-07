@@ -67,10 +67,11 @@ class _BugReportScreenState extends State<BugReportScreen> {
         Navigator.pop(context);
       }
     } catch (e) {
+      debugPrint('Bug report failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to submit report: $e'),
+          const SnackBar(
+            content: Text("Couldn't send. Check your connection and try again."),
             backgroundColor: Colors.red,
           ),
         );
@@ -115,7 +116,7 @@ class _BugReportScreenState extends State<BugReportScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Found something broken? Share details and we will investigate.',
+                'Found something broken or have a question? Tell us what happened and we will look into it.',
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: colorScheme.onSurface.withValues(alpha: 0.7),
                     ),
@@ -181,6 +182,10 @@ class _BugReportScreenState extends State<BugReportScreen> {
                   border: OutlineInputBorder(),
                 ),
                 keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
+                validator: (v) => BugReportService.isValidOptionalEmail(v)
+                    ? null
+                    : 'Enter a valid email, or leave this blank',
               ),
               const SizedBox(height: 28),
               SizedBox(

@@ -25,10 +25,14 @@ import '../services/network_status_service.dart';
 import '../services/offline_session_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/map_tile_defaults.dart';
+import '../utils/session_stats.dart';
 import '../widgets/app_ui.dart';
 import 'export_screen.dart';
 import 'job_summary_screen.dart';
 import '../constants/db_names.dart';
+
+/// Why the GPS stream can't run: location turned off or permission missing.
+enum _LocationIssue { servicesOff, permissionDenied, permissionBlocked }
 
 class TrackingScreen extends StatefulWidget {
   final String propertyId;
@@ -61,7 +65,7 @@ class TrackingScreen extends StatefulWidget {
 class _TrackingScreenState extends State<TrackingScreen>
     with WidgetsBindingObserver {
   static const String _satelliteUrlTemplate =
-      'https://mt.google.com/vt/lyrs=s&x={x}&y={y}&z={z}';
+      'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
 
   static const MethodChannel _gnssSupportChannel =
       MethodChannel('spraymap/gnss_support');
@@ -72,12 +76,19 @@ class _TrackingScreenState extends State<TrackingScreen>
   StreamSubscription<dynamic>? _rawGnssSubscription;
   StreamSubscription<MagnetometerEvent>? _magnetometerStream;
   Timer? _elapsedTimer;
-  Timer? _cancelJobTimer;
   Timer? _wakeLockRefreshTimer;
+  // Bumped on every (re)start of the GPS stream so a stale start that finishes
+  // late can't attach a second listener.
+  int _positionStreamGeneration = 0;
 
   final MapController _mapController = MapController();
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   Property? _property;
+  // Map context saved with a resumed draft, used when the property can't be
+  // loaded (offline or removed) and written back into later drafts.
+  List<Map<String, dynamic>>? _draftExclusionZones;
+  Map<String, dynamic>? _draftOuterBoundary;
   LatLngBounds? _mapBounds;
   List<LatLng> _propertyBoundary = [];
   List<Polygon> _exclusionPolygons = [];
@@ -102,7 +113,19 @@ class _TrackingScreenState extends State<TrackingScreen>
   static const int _autoPauseInactivitySeconds = 180;
   // Discard GPS fixes worse than 8 m — tighter than the old 16 m threshold to
   // eliminate the 2+ m drift and random long-line artefacts reported in testing.
-  static const double _maxAcceptedAccuracyMeters = 4.5;
+  static const double _maxAcceptedAccuracyMeters = 8.0;
+  // A fresh smoothing window starts after this long without a usable fix.
+  static const int _smoothingResetGapSeconds = 5;
+  // A recorded point starts a new segment (no distance bridged) after a gap
+  // this long or a hop this far from the previous point.
+  static const int _segmentGapSeconds = 10;
+  static const double _segmentGapMeters = 10.0;
+  // How often the in-progress job is saved on the device.
+  static const int _draftSaveIntervalSecondsOnline = 5;
+  static const int _draftSaveIntervalSecondsOffline = 2;
+  // An online save that takes longer than this falls back to the offline
+  // queue.
+  static const Duration _onlineSaveTimeout = Duration(seconds: 20);
   // Max distance a point may jump in ≤3 s before being treated as a GPS ghost.
   static const double _maxGpsJumpMeters = 10.0;
   // Rolling-average window used to smooth the recorded path.
@@ -149,10 +172,21 @@ class _TrackingScreenState extends State<TrackingScreen>
   double _manualHeadingOffsetDegrees = 0;
   double _manualHeadingDegrees = 0;
   final List<_ReachSpraySample> _reachSamples = [];
-  bool _cancelJobArmed = false;
-  int _cancelJobTapsRemaining = 3;
-  int _cancelJobSecondsLeft = 0;
   bool _cancelDialogOpen = false;
+  bool _stopDialogOpen = false;
+  // True while a stop / partial save is writing, so Stop can't run twice.
+  bool _isSaving = false;
+  // Last fix that passed the accuracy gate; drives auto-pause and smoothing.
+  DateTime? _lastGoodFixAt;
+  // True while fixes are too inaccurate to record (shown as a hint).
+  bool _gpsWeak = false;
+  // Set when location is off or permission is missing; shows a blocking card.
+  _LocationIssue? _locationIssue;
+  // Raw smoothed compass value; the shown heading only updates on real change.
+  double? _smoothedCompassHeading;
+  // Completed-job payload last written to the offline queue, kept so notes
+  // and photo from the summary can be added to it.
+  Map<String, dynamic>? _queuedCompletionPayload;
   _SessionSummary? _sessionSummary;
   // Rolling GPS smoothing buffer — keeps the last N raw positions for averaging.
   final List<LatLng> _gpsSmoothingBuffer = [];
@@ -427,14 +461,20 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   Future<void> _initializeTracking() async {
+    // The compass only runs while Reach Mode is on (see _setReachModeEnabled).
     await _initConnectivityMonitoring();
-    _startCompassHeadingStream();
+    if (!mounted) return;
     await _loadSwathWidthPreference();
+    if (!mounted) return;
     await _checkRawGnssSupport();
+    if (!mounted) return;
     await _hydrateFromOfflineDraft();
+    if (!mounted) return;
     await _loadPropertyMapData();
-    await _primeCurrentLocation();
-    _startTracking();
+    if (!mounted || _isSessionEnded) return;
+    // _startTracking checks location access first, then centers on a fresh
+    // fix in the background, so there is no separate (blocking) prime here.
+    unawaited(_startTracking());
     _startElapsedTimer();
     // Keep screen alive while actively tracking — released on stop/pause/dispose.
     unawaited(_enablePersistentWakelock());
@@ -471,8 +511,14 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _isTracking && !_isSessionEnded) {
+    if (state != AppLifecycleState.resumed || _isSessionEnded) return;
+    if (_isTracking) {
       unawaited(_enablePersistentWakelock());
+    }
+    // Coming back from Settings: if GPS was stopped because location was off
+    // or not allowed, check again (without re-prompting) and restart it.
+    if (_locationIssue != null) {
+      unawaited(_startTracking(requestPermission: false));
     }
   }
 
@@ -489,8 +535,14 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (draft.isEmpty) return;
 
       final startTimeRaw = draft['start_time']?.toString();
-      final parsedStart =
-          startTimeRaw == null ? null : DateTime.tryParse(startTimeRaw);
+      final parsedStart = startTimeRaw == null
+          ? null
+          : DateTime.tryParse(startTimeRaw)?.toLocal();
+
+      // Time actually spent tracking, saved with the draft. Older drafts
+      // don't have it, so fall back to the span covered by the saved points
+      // rather than counting the hours the app was closed.
+      final savedElapsed = (draft['elapsed_seconds'] as num?)?.toInt();
 
       final rawPaths = draft['paths'];
       final hydratedPaths = <TrackingPath>[];
@@ -504,19 +556,47 @@ class _TrackingScreenState extends State<TrackingScreen>
         }
       }
 
+      // Swath width the job was tracked with; the saved preference (already
+      // loaded) stays when an older draft doesn't have it.
+      final savedSwath = draft['swath_width_feet'];
+      final rawZones = draft['exclusion_zones'];
+      final draftZones = rawZones is List
+          ? rawZones
+              .whereType<Map>()
+              .map((zone) => Map<String, dynamic>.from(zone))
+              .toList()
+          : null;
+      final rawBoundary = draft['outer_boundary'];
+      final draftBoundary =
+          rawBoundary is Map ? Map<String, dynamic>.from(rawBoundary) : null;
+
       if (!mounted) return;
       setState(() {
         if (parsedStart != null) {
           _sessionStartedAt = parsedStart;
-          _elapsedSeconds = DateTime.now().difference(parsedStart).inSeconds;
+        }
+        if (savedSwath is num && savedSwath > 0) {
+          _swathWidthFeet = _normalizeSwathValue(savedSwath.toDouble());
+        }
+        _draftExclusionZones = draftZones;
+        _draftOuterBoundary = draftBoundary;
+        if (savedElapsed != null && savedElapsed >= 0) {
+          _elapsedSeconds = savedElapsed;
+        } else if (parsedStart != null && hydratedPaths.isNotEmpty) {
+          _elapsedSeconds = math.max(
+            0,
+            hydratedPaths.last.timestamp.difference(parsedStart).inSeconds,
+          );
         }
         if (hydratedPaths.isNotEmpty) {
           _paths
             ..clear()
             ..addAll(hydratedPaths);
           _pathVersion++;
-          _lastMovementAt = hydratedPaths.last.timestamp;
         }
+        // Restart the inactivity clock: the time the app was closed is not
+        // "no movement", so a resumed job must not auto-pause straight away.
+        _lastMovementAt = DateTime.now();
       });
     } catch (_) {
       // Continue with a fresh in-memory session if draft hydration fails.
@@ -626,6 +706,20 @@ class _TrackingScreenState extends State<TrackingScreen>
     _setSwathWidthFeet(selected);
   }
 
+  void _setReachModeEnabled(bool enabled) {
+    setState(() => _reachModeEnabled = enabled);
+    if (enabled) {
+      _startCompassHeadingStream();
+    } else {
+      _stopCompassHeadingStream();
+    }
+  }
+
+  void _stopCompassHeadingStream() {
+    _magnetometerStream?.cancel();
+    _magnetometerStream = null;
+  }
+
   void _startCompassHeadingStream() {
     _magnetometerStream?.cancel();
     _magnetometerStream = magnetometerEventStream().listen(
@@ -634,14 +728,24 @@ class _TrackingScreenState extends State<TrackingScreen>
             (90 - (math.atan2(event.y, event.x) * 180 / math.pi) + 360) % 360;
 
         if (!mounted) return;
+        final previous = _smoothedCompassHeading;
+        final smoothed = previous == null
+            ? rawHeading
+            : _smoothHeading(previous, rawHeading, 0.22);
+        _smoothedCompassHeading = smoothed;
+
+        // The sensor fires many times a second; only rebuild when the shown
+        // heading would actually move.
+        final shown = _compassHeadingDegrees;
+        if (_isCompassAvailable &&
+            shown != null &&
+            _headingDifference(shown, smoothed) <= 2) {
+          return;
+        }
+
         setState(() {
           _isCompassAvailable = true;
-          if (_compassHeadingDegrees == null) {
-            _compassHeadingDegrees = rawHeading;
-          } else {
-            _compassHeadingDegrees =
-                _smoothHeading(_compassHeadingDegrees!, rawHeading, 0.22);
-          }
+          _compassHeadingDegrees = smoothed;
         });
       },
       onError: (_) {
@@ -652,6 +756,12 @@ class _TrackingScreenState extends State<TrackingScreen>
         });
       },
     );
+  }
+
+  /// Smallest angle between two headings, in degrees (0 to 180).
+  double _headingDifference(double a, double b) {
+    final delta = ((a - b) % 360 + 360) % 360;
+    return delta > 180 ? 360 - delta : delta;
   }
 
   double _smoothHeading(double current, double target, double alpha) {
@@ -713,7 +823,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     messenger.showMaterialBanner(
       MaterialBanner(
         content: const Text(
-          'Offline â€“ session saved locally. Will sync when online.',
+          'Offline - your job is saved on this device and will sync when you are back online.',
         ),
         actions: [
           TextButton(
@@ -824,7 +934,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       if (!mounted) return;
 
       if (property == null) {
-        setState(() => _isLoadingMap = false);
+        _applyDraftMapLayers();
         return;
       }
 
@@ -868,19 +978,112 @@ class _TrackingScreenState extends State<TrackingScreen>
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoadingMap = false);
-      _showSnackBar(
-        AppSnackBar.error('Failed to load map data. Please try again.'),
-      );
+      final usedDraft = _applyDraftMapLayers();
+      if (!usedDraft) {
+        _showSnackBar(
+          AppSnackBar.error('Failed to load map data. Please try again.'),
+        );
+      }
     }
   }
 
-  Future<void> _startTracking() async {
-    final mapService = context.read<MapService>();
-    _positionStream?.cancel();
+  /// Draws the no-spray zones and outer boundary saved with a resumed draft
+  /// when the property itself can't be loaded. Returns true when the draft
+  /// had any of them.
+  bool _applyDraftMapLayers() {
+    final zones = _draftExclusionZones;
+    final boundary = _draftOuterBoundary;
+    final hasDraftLayers = (zones != null && zones.isNotEmpty) ||
+        boundary != null;
+    if (!hasDraftLayers) {
+      setState(() => _isLoadingMap = false);
+      return false;
+    }
 
-    // Always begin from a fresh live fix so Start Tracking snaps to real location.
-    await _primeCurrentLocation(forceRecenter: true);
+    final exclusionPolygons = _buildExclusionPolygons(zones);
+    final exclusionRings = _extractExclusionRings(zones);
+    final exclusionRingNotes = _extractExclusionRingNotes(zones);
+    final outerBoundaryRing = _extractPolygonRing(boundary);
+    final outerBoundaryDashed = _buildDashedBoundary(outerBoundaryRing);
+    final boundaryBounds = _buildBounds(outerBoundaryRing);
+    setState(() {
+      _exclusionPolygons = exclusionPolygons;
+      _exclusionRings = exclusionRings;
+      _exclusionRingNotes = exclusionRingNotes;
+      _outerBoundaryRing = outerBoundaryRing;
+      _outerBoundaryDashed = outerBoundaryDashed;
+      _isLoadingMap = false;
+    });
+
+    if (boundaryBounds != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _mapController.fitCamera(
+          CameraFit.bounds(
+            bounds: boundaryBounds,
+            padding: const EdgeInsets.all(28),
+          ),
+        );
+      });
+    }
+    return true;
+  }
+
+  /// Checks that location is on and allowed. Returns the problem, or null
+  /// when the GPS stream can run. [requestPermission] asks the user when
+  /// permission hasn't been decided yet; it is false on app resume so the
+  /// permission prompt can't loop.
+  Future<_LocationIssue?> _checkLocationAccess({
+    bool requestPermission = true,
+  }) async {
+    try {
+      final servicesOn = await Geolocator.isLocationServiceEnabled();
+      if (!servicesOn) return _LocationIssue.servicesOff;
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestPermission) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.deniedForever) {
+        return _LocationIssue.permissionBlocked;
+      }
+      if (permission == LocationPermission.denied) {
+        return _LocationIssue.permissionDenied;
+      }
+      return null;
+    } catch (_) {
+      // If the check itself fails, start the stream and let it report errors.
+      return null;
+    }
+  }
+
+  Future<void> _startTracking({bool requestPermission = true}) async {
+    final generation = ++_positionStreamGeneration;
+    final previousStream = _positionStream;
+    _positionStream = null;
+    await previousStream?.cancel();
+    if (!mounted ||
+        _isSessionEnded ||
+        generation != _positionStreamGeneration) return;
+
+    final issue =
+        await _checkLocationAccess(requestPermission: requestPermission);
+    if (!mounted ||
+        _isSessionEnded ||
+        generation != _positionStreamGeneration) return;
+    if (issue != null) {
+      setState(() => _locationIssue = issue);
+      return;
+    }
+    if (_locationIssue != null) {
+      setState(() => _locationIssue = null);
+    }
+
+    final mapService = context.read<MapService>();
+
+    // Recenter on a fresh fix in the background; the live stream below does
+    // not wait for it.
+    unawaited(_primeCurrentLocation(forceRecenter: true));
     if (_isTracking && !_isSessionEnded) {
       unawaited(_enablePersistentWakelock());
     }
@@ -896,33 +1099,71 @@ class _TrackingScreenState extends State<TrackingScreen>
     )
         .listen(
       (Position position) {
-        if (!_isTracking || _isSessionEnded) return;
+        if (generation != _positionStreamGeneration) return;
+        if (!mounted || !_isTracking || _isSessionEnded) return;
 
         // Discard null-island fixes (GPS returning 0,0 on init or signal loss).
         if (position.latitude.abs() < 0.001 &&
             position.longitude.abs() < 0.001) return;
 
+        final now = DateTime.now();
+        final accuracyOk = position.accuracy.isFinite &&
+            position.accuracy <= _maxAcceptedAccuracyMeters;
         final rawPoint = LatLng(position.latitude, position.longitude);
-        // Rolling-average smoothing reduces jitter on path lines and boundary
-        // checks without introducing noticeable positional lag.
-        final currentPoint = _smoothedGpsPoint(rawPoint);
+
+        // Only fixes that pass the accuracy gate (and aren't an obvious jump)
+        // feed the smoothing window, so a bad fix can't drag good ones off.
+        var currentPoint = rawPoint;
+        if (accuracyOk) {
+          final lastGood = _lastGoodFixAt;
+          final gapSeconds =
+              lastGood == null ? null : now.difference(lastGood).inSeconds;
+          if (gapSeconds != null && gapSeconds > _smoothingResetGapSeconds) {
+            _gpsSmoothingBuffer.clear();
+          }
+          // Signal just came back after a long weak spell: that time was not
+          // "standing still", so restart the inactivity clock.
+          if (gapSeconds == null || gapSeconds > 30) {
+            _lastMovementAt = now;
+          }
+          _lastGoodFixAt = now;
+          if (!_looksLikeGpsJump(rawPoint, now)) {
+            currentPoint = _smoothedGpsPoint(rawPoint);
+          }
+        }
+
         final inMapBounds = _isPointInsideMapBounds(currentPoint);
         final insideOuterBoundary = _isInsideOuterBoundary(currentPoint);
         final insideNoSprayZone = _isInsideAnyExclusion(currentPoint);
         final insideActiveZone = _isInsideActiveSprayZone(currentPoint);
-        final now = DateTime.now();
         var recordedPoint = false;
 
         setState(() {
           _latitude = position.latitude;
           _longitude = position.longitude;
           _accuracy = position.accuracy.isFinite ? position.accuracy : 0;
+          _gpsWeak = !accuracyOk;
           if (inMapBounds &&
               insideOuterBoundary &&
               insideActiveZone &&
               !insideNoSprayZone &&
               _shouldRecordPathPoint(position, smoothed: currentPoint)) {
             final heading = _effectiveReachHeadingDegrees();
+            // A long gap or a big hop since the last point starts a new
+            // segment, so the straight bridge isn't counted as coverage.
+            var startsSegment = false;
+            if (_paths.isNotEmpty) {
+              final last = _paths.last;
+              final gapSeconds = now.difference(last.timestamp).inSeconds;
+              final hopMeters = Geolocator.distanceBetween(
+                last.latitude,
+                last.longitude,
+                currentPoint.latitude,
+                currentPoint.longitude,
+              );
+              startsSegment = gapSeconds > _segmentGapSeconds ||
+                  hopMeters > _segmentGapMeters;
+            }
             // Store the smoothed coordinate so the rendered path is clean
             // even when the raw GPS signal jitters between consecutive fixes.
             final pathPoint = TrackingPath(
@@ -930,6 +1171,7 @@ class _TrackingScreenState extends State<TrackingScreen>
               longitude: currentPoint.longitude,
               accuracy: position.accuracy,
               timestamp: now,
+              segmentStart: startsSegment,
             );
             _paths.add(
               pathPoint,
@@ -954,7 +1196,9 @@ class _TrackingScreenState extends State<TrackingScreen>
 
         _updateLowProductWarningState();
 
-        if (!recordedPoint) {
+        // Auto-pause only counts time with a usable signal: weak GPS (points
+        // rejected for accuracy) is not the same as standing still.
+        if (!recordedPoint && accuracyOk) {
           final baseline = _lastMovementAt ?? _sessionStartedAt;
           if (now.difference(baseline).inSeconds >= _autoPauseInactivitySeconds) {
             _autoPauseForInactivity();
@@ -962,9 +1206,9 @@ class _TrackingScreenState extends State<TrackingScreen>
           }
         }
 
-        if (_isOfflineMode) {
-          _persistOfflineDraft();
-        }
+        // Save the job on the device as it goes (throttled), online or not,
+        // so a crash or a killed app doesn't lose the path.
+        _persistOfflineDraft();
 
         if (!inMapBounds && !_outOfBoundsNoticeShown && _mapBounds != null) {
           _outOfBoundsNoticeShown = true;
@@ -1027,10 +1271,27 @@ class _TrackingScreenState extends State<TrackingScreen>
           }
         }
       },
-      onError: (e) {
+      onError: (Object e) {
+        if (generation != _positionStreamGeneration) return;
         _handlePositionStreamError(e);
       },
     );
+  }
+
+  /// True when [point] is more than [_maxGpsJumpMeters] from the last
+  /// recorded point within 3 seconds: almost certainly a satellite glitch.
+  bool _looksLikeGpsJump(LatLng point, DateTime now) {
+    if (_paths.isEmpty) return false;
+    final last = _paths.last;
+    final elapsedSeconds = now.difference(last.timestamp).inSeconds;
+    if (elapsedSeconds > 3) return false;
+    final movedMeters = Geolocator.distanceBetween(
+      last.latitude,
+      last.longitude,
+      point.latitude,
+      point.longitude,
+    );
+    return movedMeters > _maxGpsJumpMeters;
   }
 
   void _autoPauseForInactivity() {
@@ -1104,7 +1365,26 @@ class _TrackingScreenState extends State<TrackingScreen>
     return movedMeters >= noiseFloor + (likelyStationary ? extraGuard : 0);
   }
 
-  void _handlePositionStreamError(Object _) {
+  void _handlePositionStreamError(Object error) {
+    if (!mounted || _isSessionEnded) return;
+
+    // Location turned off or permission taken away mid-job: show the
+    // blocking card with a way to fix it instead of a vague GPS warning.
+    _LocationIssue? issue;
+    if (error is LocationServiceDisabledException) {
+      issue = _LocationIssue.servicesOff;
+    } else if (error is PermissionDeniedException) {
+      issue = _LocationIssue.permissionDenied;
+    }
+    if (issue != null) {
+      final stream = _positionStream;
+      _positionStream = null;
+      _positionStreamGeneration++;
+      unawaited(stream?.cancel());
+      setState(() => _locationIssue = issue);
+      return;
+    }
+
     final now = DateTime.now();
     if (_lastGpsErrorAt != null &&
         now.difference(_lastGpsErrorAt!).inSeconds < 12) return;
@@ -1114,14 +1394,19 @@ class _TrackingScreenState extends State<TrackingScreen>
     ));
   }
 
+  /// Saves the in-progress job on the device (online or offline), so the
+  /// path survives a crash or the app being killed. Throttled unless [force].
   Future<void> _persistOfflineDraft({bool force = false}) async {
-    if (!_isOfflineMode || _isSessionEnded) return;
+    if (_isSessionEnded) return;
     if (!mounted) return;
 
     final now = DateTime.now();
     if (!force && _lastOfflineSnapshotAt != null) {
       final elapsed = now.difference(_lastOfflineSnapshotAt!).inSeconds;
-      if (elapsed < 2) return;
+      final minGap = _isOfflineMode
+          ? _draftSaveIntervalSecondsOffline
+          : _draftSaveIntervalSecondsOnline;
+      if (elapsed < minGap) return;
     }
 
     _lastOfflineSnapshotAt = now;
@@ -1132,22 +1417,29 @@ class _TrackingScreenState extends State<TrackingScreen>
         'id': widget.sessionId,
         'property_id': widget.propertyId,
         if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
-        'start_time': _sessionStartedAt.toIso8601String(),
+        'start_time': _sessionStartedAt.toUtc().toIso8601String(),
         'coverage_percent': _liveCoveragePercent(),
         'paths': _paths.map((p) => p.toJson()).toList(),
-        'proof_pdf_url': null,
-        'raw_gnss_data': _rawGnssObsContent,
+        // No proof_pdf_url here: a null would clear a stored PDF on sync.
+        if (_rawGnssObsContent != null) 'raw_gnss_data': _rawGnssObsContent,
         'swath_width_feet': _swathWidthFeet,
         'tank_capacity_gallons': _tankCapacityGallons,
         'application_rate_per_acre': _applicationRatePerAcre,
         'application_rate_unit': _applicationRateUnit,
         'chemical_cost_per_unit': _chemicalCostPerUnit,
         'overlap_threshold': widget.overlapThreshold,
-        'created_at': _sessionStartedAt.toIso8601String(),
+        'created_at': _sessionStartedAt.toUtc().toIso8601String(),
+        // Local only (not a database column): time actually spent tracking,
+        // so a resumed job doesn't count the time the app was closed.
+        'elapsed_seconds': _elapsedSeconds,
+        // Local only: lets the dashboard name a resumed job even when the
+        // property isn't in its list.
+        'property_name': widget.propertyName,
         // Context kept locally for resilient replay/debug.
-        'exclusion_zones': _property?.exclusionZones,
+        'exclusion_zones':
+            _property?.exclusionZones ?? _draftExclusionZones,
         'recommended_path': _property?.recommendedPath,
-        'outer_boundary': _property?.outerBoundary,
+        'outer_boundary': _property?.outerBoundary ?? _draftOuterBoundary,
         'is_completed': false,
       };
 
@@ -1164,7 +1456,13 @@ class _TrackingScreenState extends State<TrackingScreen>
         return;
       }
 
-      if (_isTracking) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+
+      // Don't count time while GPS is blocked (location off / not allowed).
+      if (_isTracking && _locationIssue == null) {
         setState(() => _elapsedSeconds++);
       }
     });
@@ -1180,7 +1478,9 @@ class _TrackingScreenState extends State<TrackingScreen>
         // with pre-pause coordinates (avoids phantom teleport lines).
         _gpsSmoothingBuffer.clear();
         _autoPausedByInactivity = false;
-        _lastMovementAt ??= DateTime.now();
+        // Restart the inactivity clock on every resume; keeping the old
+        // value would auto-pause again on the very next fix.
+        _lastMovementAt = DateTime.now();
         // Re-enable wakelock when resuming.
         unawaited(_enablePersistentWakelock());
       } else {
@@ -1188,6 +1488,16 @@ class _TrackingScreenState extends State<TrackingScreen>
         _disablePersistentWakelock();
       }
     });
+    // GPS can be off here (after a failed save, or location was blocked);
+    // start it again on resume.
+    if (_isTracking && _positionStream == null) {
+      unawaited(_startTracking());
+    }
+    // Save right away on pause, so the draft holds everything recorded so
+    // far even if the app is closed while paused.
+    if (!_isTracking) {
+      unawaited(_persistOfflineDraft(force: true));
+    }
   }
 
   void _undoLast30Seconds() {
@@ -1201,7 +1511,8 @@ class _TrackingScreenState extends State<TrackingScreen>
     setState(() {
       _paths.removeWhere((point) => point.timestamp.isAfter(cutoff));
       _reachSamples.removeWhere((sample) => sample.timestamp.isAfter(cutoff));
-      _lastMovementAt = _paths.isEmpty ? null : _paths.last.timestamp;
+      // Undo is activity too; don't let it trigger an instant auto-pause.
+      _lastMovementAt = DateTime.now();
       _autoPausedByInactivity = false;
       // Clear smoothing buffer so next GPS fix isn't blended with undone
       // positions, and bump the cache version so stats are recalculated.
@@ -1224,102 +1535,39 @@ class _TrackingScreenState extends State<TrackingScreen>
   }
 
   Future<void> _onCancelJobPressed() async {
-    if (_isSessionEnded) return;
-
-    if (_cancelJobArmed) {
-      setState(() {
-        _cancelJobTapsRemaining = math.max(0, _cancelJobTapsRemaining - 1);
-      });
-
-      if (_cancelJobTapsRemaining <= 0) {
-        await _abandonCurrentJob();
-      }
-      return;
-    }
-
-    _armCancelJobWindow();
-    await _showCancelArmingDialog();
-  }
-
-  void _armCancelJobWindow() {
-    _cancelJobTimer?.cancel();
-
-    setState(() {
-      _cancelJobArmed = true;
-      _cancelJobTapsRemaining = 3;
-      _cancelJobSecondsLeft = 10;
-    });
-
-    _cancelJobTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-
-      if (_cancelJobSecondsLeft <= 1) {
-        timer.cancel();
-        _resetCancelJobArming(showTimeoutMessage: true);
-        return;
-      }
-
-      setState(() {
-        _cancelJobSecondsLeft -= 1;
-      });
-    });
-  }
-
-  void _resetCancelJobArming({bool showTimeoutMessage = false}) {
-    _cancelJobTimer?.cancel();
-    _cancelJobTimer = null;
-
-    if (!mounted) return;
-
-    final shouldCloseDialog = _cancelDialogOpen;
-    setState(() {
-      _cancelJobArmed = false;
-      _cancelJobTapsRemaining = 3;
-      _cancelJobSecondsLeft = 0;
-    });
-
-    if (shouldCloseDialog) {
-      _cancelDialogOpen = false;
-      Navigator.of(context, rootNavigator: true).maybePop();
-    }
-
-    if (showTimeoutMessage) {
-      _showSnackBar(
-        AppSnackBar.warning('Cancel request timed out. Session continues.'),
-      );
-    }
-  }
-
-  Future<void> _showCancelArmingDialog() async {
-    if (!mounted) return;
+    if (_isSessionEnded || _isSaving || _cancelDialogOpen) return;
 
     _cancelDialogOpen = true;
-    await showDialog<void>(
+    final abandon = await showDialog<bool>(
       context: context,
-      barrierDismissible: true,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Abandon this job?'),
         content: const Text(
-          'Tap Cancel 3 more times in 10 seconds to confirm.',
+          'The path recorded so far will be deleted and the job will not be '
+          'saved. This can\'t be undone.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Continue Tracking'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Continue tracking'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Abandon job'),
           ),
         ],
       ),
     );
-
     _cancelDialogOpen = false;
+
+    if (abandon != true || !mounted || _isSessionEnded || _isSaving) return;
+    await _abandonCurrentJob();
   }
 
   Future<void> _abandonCurrentJob() async {
-    _resetCancelJobArming(showTimeoutMessage: false);
-
+    final supabase = context.read<SupabaseService>();
+    _positionStreamGeneration++;
     setState(() {
       _isTracking = false;
       _isSessionEnded = true;
@@ -1341,14 +1589,29 @@ class _TrackingScreenState extends State<TrackingScreen>
       // Ignore local queue cleanup failures.
     }
 
+    var deleted = false;
     try {
-      final supabase = context.read<SupabaseService>();
-      await supabase.client
+      final rows = await supabase.client
           .from(DbNames.trackingSessions)
           .delete()
-          .eq('id', widget.sessionId);
+          .eq('id', widget.sessionId)
+          .select('id');
+      deleted = rows.isNotEmpty;
     } catch (_) {
-      // Ignore remote cleanup failures for abandon flow.
+      // Fall through to the update below.
+    }
+
+    if (!deleted) {
+      // Delete failed or wasn't allowed: close the job out instead so it
+      // doesn't stay "in progress" forever.
+      try {
+        await supabase.client.from(DbNames.trackingSessions).update({
+          'end_time': DateTime.now().toUtc().toIso8601String(),
+          'partial_completion_reason': 'abandoned',
+        }).eq('id', widget.sessionId);
+      } catch (_) {
+        // Nothing more to do offline; the local copy is already removed.
+      }
     }
 
     if (!mounted) return;
@@ -1375,7 +1638,7 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     // Restart the position stream so cadence/filter settings apply immediately.
     if (!_isSessionEnded) {
-      _startTracking();
+      unawaited(_startTracking());
     }
 
     if (enabled && _isRawGnssSupported) {
@@ -1436,7 +1699,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     final now = DateTime.now().toUtc();
     final header = <String>[
       '     3.03           OBSERVATION DATA    M                   RINEX VERSION / TYPE',
-      'SprayMap Pro        GitHub Copilot                          PGM / RUN BY / DATE',
+      '${'CoverTrack'.padRight(20)}${''.padRight(40)}PGM / RUN BY / DATE',
       'Use free RTKLIB software + nearby CORS data for 10-50 cm accuracy COMMENT',
       '${now.year.toString().padLeft(4)}${now.month.toString().padLeft(3)}${now.day.toString().padLeft(3)}${now.hour.toString().padLeft(3)}${now.minute.toString().padLeft(3)}${now.second.toString().padLeft(3)}     GPS         TIME OF FIRST OBS',
       '                                                            END OF HEADER',
@@ -1484,7 +1747,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       final content = _rawGnssObsContent ?? _buildObsContent();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
       final file = File(
-        '${Directory.systemTemp.path}${Platform.pathSeparator}spraymap_${widget.sessionId}_$timestamp.obs',
+        '${Directory.systemTemp.path}${Platform.pathSeparator}covertrack_${widget.sessionId}_$timestamp.obs',
       );
 
       await file.writeAsString(content, flush: true);
@@ -1506,7 +1769,18 @@ class _TrackingScreenState extends State<TrackingScreen>
     if (!mounted) return;
 
     final summary = _sessionSummary ?? _buildSessionSummary();
-    final acresCovered = _estimatedUniqueCoverageAreaSqMeters() / 4046.8564224;
+    // Same distance x swath figure the dashboard and analytics show.
+    final acresCovered = SessionStats.acresTreated(
+      TrackingSession(
+        id: widget.sessionId,
+        propertyId: widget.propertyId,
+        userId: '',
+        startTime: _sessionStartedAt,
+        paths: List<TrackingPath>.of(_paths),
+        swathWidthFeet: _swathWidthFeet,
+        createdAt: _sessionStartedAt,
+      ),
+    );
 
     final result = await Navigator.push<JobSummaryResult>(
       context,
@@ -1528,7 +1802,21 @@ class _TrackingScreenState extends State<TrackingScreen>
       ),
     );
 
-    if (!mounted || result == null) return;
+    if (!mounted) return;
+
+    if (result == null) {
+      // Summary closed with the back button. The job is already saved, so
+      // leave the tracking screen rather than strand the user on it.
+      _showSnackBar(
+        AppSnackBar.success(
+          savedOffline
+              ? 'Job saved on this device. It will sync when you are back online.'
+              : 'Job saved.',
+        ),
+      );
+      Navigator.pop(context);
+      return;
+    }
 
     final mergedChecklist =
         Map<String, dynamic>.from(summary.checklistData ?? <String, dynamic>{});
@@ -1541,7 +1829,27 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     if (mergedChecklist.isNotEmpty) {
       _sessionSummary = summary.copyWith(checklistData: mergedChecklist);
-      if (!_isOfflineMode) {
+      final queued = _queuedCompletionPayload;
+      if (savedOffline && queued != null) {
+        // The job is waiting in the offline queue; add the notes/photo to
+        // that saved copy so they sync with it instead of being lost.
+        final updated = <String, dynamic>{
+          ...queued,
+          'checklist_data': mergedChecklist,
+        };
+        try {
+          await OfflineSessionService().enqueueSession(updated);
+          _queuedCompletionPayload = updated;
+        } catch (_) {
+          if (mounted) {
+            _showSnackBar(
+              AppSnackBar.warning(
+                'Notes and photo could not be saved with the job. They will still be in the PDF.',
+              ),
+            );
+          }
+        }
+      } else if (!savedOffline) {
         try {
           final supabase = context.read<SupabaseService>();
           await supabase.updateSessionChecklistData(
@@ -1552,7 +1860,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           if (mounted) {
             _showSnackBar(
               AppSnackBar.warning(
-                'Summary notes/photo could not sync yet. They will be included in PDF only.',
+                'Notes and photo could not sync yet. They will still be in the PDF.',
               ),
             );
           }
@@ -1560,20 +1868,22 @@ class _TrackingScreenState extends State<TrackingScreen>
       }
     }
 
-    if (savedOffline && mounted) {
+    if (!mounted) return;
+
+    if (savedOffline) {
       _showSnackBar(
         AppSnackBar.warning(
-          'Offline mode: session stored locally. Sync from dashboard when online.',
+          'Offline: job saved on this device. It will sync when you are back online.',
         ),
       );
     }
 
-    if (result.discard) {
-      Navigator.pop(context);
-      return;
-    }
-
-    if (!result.generatePdf) {
+    if (result.discard || !result.generatePdf) {
+      // "Discard" on the summary only skips the PDF. The job itself is
+      // already saved, so just close.
+      if (!savedOffline) {
+        _showSnackBar(AppSnackBar.success('Job saved. No PDF was created.'));
+      }
       Navigator.pop(context);
       return;
     }
@@ -1600,95 +1910,170 @@ class _TrackingScreenState extends State<TrackingScreen>
           applicationRateUnit: summary.applicationRateUnit,
         ),
       ),
-    ).then((_) => Navigator.pop(context));
+    ).then((_) {
+      if (mounted) Navigator.pop(context);
+    });
   }
-Future<void> _stopTracking() async {
-    if (widget.outdoorMode) HapticFeedback.heavyImpact();
+
+  /// Extra columns written when a job is completed online. Includes the
+  /// swath width so the dashboard and PDF use the width actually tracked.
+  Map<String, dynamic> _completionExtraData(_SessionSummary summary) {
+    return {
+      ...summary.toSessionExtraData(),
+      'swath_width_feet': _swathWidthFeet,
+    };
+  }
+
+  /// Full completed-job record for the offline queue (synced later).
+  Map<String, dynamic> _buildCompletedJobPayload({
+    required SupabaseService supabase,
+    required double coverage,
+    required String? rawObs,
+    required _SessionSummary summary,
+  }) {
+    return <String, dynamic>{
+      'id': widget.sessionId,
+      'property_id': widget.propertyId,
+      if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
+      'start_time': _sessionStartedAt.toUtc().toIso8601String(),
+      'end_time': DateTime.now().toUtc().toIso8601String(),
+      'coverage_percent': coverage,
+      'paths': _paths.map((p) => p.toJson()).toList(),
+      // No proof_pdf_url or null raw_gnss_data here: a null would clear a
+      // value already stored on the server when the queue syncs.
+      if (rawObs != null) 'raw_gnss_data': rawObs,
+      'swath_width_feet': _swathWidthFeet,
+      'tank_capacity_gallons': _tankCapacityGallons,
+      'application_rate_per_acre': _applicationRatePerAcre,
+      'application_rate_unit': _applicationRateUnit,
+      'chemical_cost_per_unit': _chemicalCostPerUnit,
+      'overlap_threshold': widget.overlapThreshold,
+      'created_at': _sessionStartedAt.toUtc().toIso8601String(),
+      'elapsed_seconds': _elapsedSeconds,
+      'exclusion_zones': _property?.exclusionZones ?? _draftExclusionZones,
+      'recommended_path': _property?.recommendedPath,
+      'outer_boundary': _property?.outerBoundary ?? _draftOuterBoundary,
+      'is_completed': true,
+      ..._completionExtraData(summary),
+    };
+  }
+
+  /// Ends tracking: stops GPS, releases the wakelock and marks the job as
+  /// saving. Returns false if a stop is already under way.
+  Future<bool> _beginEndingSession() async {
+    if (_isSessionEnded || _isSaving) return false;
+    _positionStreamGeneration++;
     setState(() {
       _isTracking = false;
       _isSessionEnded = true;
+      _isSaving = true;
     });
 
     // Session is over — release the screen wakelock so OS can manage power.
     _disablePersistentWakelock();
 
-    await _positionStream?.cancel();
+    final stream = _positionStream;
+    _positionStream = null;
+    await stream?.cancel();
     await _stopRawGnssCapture();
+    return true;
+  }
+
+  void _finishSaving() {
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+  }
+
+  Future<void> _confirmStopFromBack() async {
+    if (_isSessionEnded || _isSaving || _stopDialogOpen) return;
+    _stopDialogOpen = true;
+    final stop = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Stop and save this job?'),
+        content: const Text(
+          'Leaving now ends tracking. Your path will be saved and the job summary opens next.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep tracking'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Stop and save'),
+          ),
+        ],
+      ),
+    );
+    _stopDialogOpen = false;
+    if (stop == true && mounted) {
+      await _stopTracking();
+    }
+  }
+
+  Future<void> _stopTracking() async {
+    if (_isSessionEnded || _isSaving) return;
+    if (widget.outdoorMode) HapticFeedback.heavyImpact();
+    if (!await _beginEndingSession()) return;
+    if (!mounted) return;
 
     if (_isOfflineMode) {
       await _saveSessionOfflineAndComplete();
       return;
     }
 
-    if (!mounted) return;
+    final supabase = context.read<SupabaseService>();
+    final mapService = context.read<MapService>();
+    final distance = mapService.calculateDistanceMiles(_paths);
+    final coverage = _liveCoveragePercent();
+    final rawObs = _highAccuracyGnssEnabled ? _buildObsContent() : null;
+    final summary = _buildSessionSummary();
+    _rawGnssObsContent = rawObs;
+    _sessionSummary = summary;
 
     try {
-      final supabase = context.read<SupabaseService>();
-      final mapService = context.read<MapService>();
-
-      final distance = mapService.calculateDistanceMiles(_paths);
-      final coverage = _liveCoveragePercent();
-      final rawObs = _highAccuracyGnssEnabled ? _buildObsContent() : null;
-      final summary = _buildSessionSummary();
-      _rawGnssObsContent = rawObs;
-      _sessionSummary = summary;
-
-      await supabase.updateSessionPaths(widget.sessionId, _paths);
-      await supabase.completeTrackingSession(
-        sessionId: widget.sessionId,
-        coveragePercent: coverage,
-        rawGnssData: rawObs,
-        extraData: summary.toSessionExtraData(),
-      );
-
-      if (!mounted) return;
-
-      await _showSessionCompleteActions(distance: distance, coverage: coverage);
+      // A hung request falls into the offline queue below instead of
+      // leaving the user stuck on "Saving".
+      await supabase
+          .updateSessionPaths(widget.sessionId, _paths)
+          .timeout(_onlineSaveTimeout);
+      await supabase
+          .completeTrackingSession(
+            sessionId: widget.sessionId,
+            coveragePercent: coverage,
+            rawGnssData: rawObs,
+            extraData: _completionExtraData(summary),
+          )
+          .timeout(_onlineSaveTimeout);
     } catch (e) {
+      // Couldn't reach the server: keep the finished job in the offline
+      // queue so it syncs later.
+      final payload = _buildCompletedJobPayload(
+        supabase: supabase,
+        coverage: coverage,
+        rawObs: rawObs,
+        summary: summary,
+      );
+      try {
+        await OfflineSessionService().enqueueSession(payload);
+        _queuedCompletionPayload = payload;
+      } catch (_) {
+        // The in-progress draft is still on the device as a fallback.
+      }
+
+      _finishSaving();
       if (!mounted) return;
 
-      final supabase = context.read<SupabaseService>();
-      final mapService = context.read<MapService>();
-      final offline = OfflineSessionService();
-
-      final distance = mapService.calculateDistanceMiles(_paths);
-      final coverage = _liveCoveragePercent();
-      final rawObs = _highAccuracyGnssEnabled ? _buildObsContent() : null;
-      final summary = _buildSessionSummary();
-      _rawGnssObsContent = rawObs;
-      _sessionSummary = summary;
-
-      final payload = <String, dynamic>{
-        'id': widget.sessionId,
-        'property_id': widget.propertyId,
-        if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
-        'start_time': _sessionStartedAt.toIso8601String(),
-        'end_time': DateTime.now().toIso8601String(),
-        'coverage_percent': coverage,
-        'paths': _paths.map((p) => p.toJson()).toList(),
-        'proof_pdf_url': null,
-        'raw_gnss_data': rawObs,
-        'swath_width_feet': _swathWidthFeet,
-        'tank_capacity_gallons': _tankCapacityGallons,
-        'application_rate_per_acre': _applicationRatePerAcre,
-        'application_rate_unit': _applicationRateUnit,
-        'chemical_cost_per_unit': _chemicalCostPerUnit,
-        'overlap_threshold': widget.overlapThreshold,
-        'created_at': _sessionStartedAt.toIso8601String(),
-        ...summary.toSessionExtraData(),
-      };
-
-      await offline.enqueueSession(payload);
-
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showMaterialBanner(
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.showMaterialBanner(
         MaterialBanner(
-          content: const Text('Offline - session saved locally'),
+          content: const Text(
+            'Offline - your job is saved on this device and will sync when you are back online.',
+          ),
           actions: [
             TextButton(
-              onPressed: () =>
-                  ScaffoldMessenger.of(context).hideCurrentMaterialBanner(),
+              onPressed: () => messenger.hideCurrentMaterialBanner(),
               child: const Text('Dismiss'),
             ),
           ],
@@ -1700,7 +2085,20 @@ Future<void> _stopTracking() async {
         coverage: coverage,
         savedOffline: true,
       );
+      return;
     }
+
+    // Saved online: drop the local in-progress draft so it can't reopen
+    // this finished job later.
+    try {
+      await OfflineSessionService().removePendingSession(widget.sessionId);
+    } catch (_) {
+      // A leftover draft is harmless; it is skipped by sync.
+    }
+
+    _finishSaving();
+    if (!mounted) return;
+    await _showSessionCompleteActions(distance: distance, coverage: coverage);
   }
 
   Future<void> _saveSessionOfflineAndComplete() async {
@@ -1708,7 +2106,6 @@ Future<void> _stopTracking() async {
 
     final supabase = context.read<SupabaseService>();
     final mapService = context.read<MapService>();
-    final offline = OfflineSessionService();
 
     final distance = mapService.calculateDistanceMiles(_paths);
     final coverage = _liveCoveragePercent();
@@ -1717,32 +2114,30 @@ Future<void> _stopTracking() async {
     _rawGnssObsContent = rawObs;
     _sessionSummary = summary;
 
-    final payload = <String, dynamic>{
-      'id': widget.sessionId,
-      'property_id': widget.propertyId,
-      if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
-      'start_time': _sessionStartedAt.toIso8601String(),
-      'end_time': DateTime.now().toIso8601String(),
-      'coverage_percent': coverage,
-      'paths': _paths.map((p) => p.toJson()).toList(),
-      'proof_pdf_url': null,
-      'raw_gnss_data': rawObs,
-      'swath_width_feet': _swathWidthFeet,
-        'tank_capacity_gallons': _tankCapacityGallons,
-        'application_rate_per_acre': _applicationRatePerAcre,
-        'application_rate_unit': _applicationRateUnit,
-        'chemical_cost_per_unit': _chemicalCostPerUnit,
-        'overlap_threshold': widget.overlapThreshold,
-        'created_at': _sessionStartedAt.toIso8601String(),
-      'exclusion_zones': _property?.exclusionZones,
-      'recommended_path': _property?.recommendedPath,
-      'outer_boundary': _property?.outerBoundary,
-      'is_completed': true,
-      ...summary.toSessionExtraData(),
-    };
+    final payload = _buildCompletedJobPayload(
+      supabase: supabase,
+      coverage: coverage,
+      rawObs: rawObs,
+      summary: summary,
+    );
 
-    await offline.enqueueSession(payload);
+    try {
+      await OfflineSessionService().enqueueSession(payload);
+      _queuedCompletionPayload = payload;
+    } catch (_) {
+      _finishSaving();
+      if (!mounted) return;
+      _showSnackBar(
+        AppSnackBar.error(
+          'Could not save the job on this device. Please try Stop again.',
+        ),
+      );
+      // Let the user try again: the job isn't saved anywhere new yet.
+      _reopenAfterFailedSave();
+      return;
+    }
 
+    _finishSaving();
     if (!mounted) return;
 
     _showOfflineBanner();
@@ -1754,17 +2149,49 @@ Future<void> _stopTracking() async {
     );
   }
 
-  Future<void> _savePartialSession() async {
+  /// After a save that failed completely, put the screen back into a paused
+  /// state so Stop can be pressed again (GPS stays off until Resume).
+  void _reopenAfterFailedSave() {
+    if (!mounted) return;
     setState(() {
+      _isSessionEnded = false;
       _isTracking = false;
-      _isSessionEnded = true;
+      _isSaving = false;
     });
+    // The elapsed timer stops itself once a job ends; start it again.
+    _elapsedTimer?.cancel();
+    _startElapsedTimer();
+  }
 
-    _disablePersistentWakelock();
+  Future<void> _confirmFinishPartial() async {
+    if (_isSessionEnded || _isSaving) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Finish this job as partial?'),
+        content: const Text(
+          'Tracking stops now and the job is saved as partly done because of low product.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep tracking'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Finish as partial'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _savePartialSession();
+    }
+  }
 
-    await _positionStream?.cancel();
-    await _stopRawGnssCapture();
-
+  Future<void> _savePartialSession() async {
+    if (_isSessionEnded || _isSaving) return;
+    if (!await _beginEndingSession()) return;
     if (!mounted) return;
 
     final supabase = context.read<SupabaseService>();
@@ -1776,53 +2203,65 @@ Future<void> _stopTracking() async {
     final summary = _buildSessionSummary(
       partialCompletionReason: 'Low product warning',
     );
+    _rawGnssObsContent = rawObs;
     _sessionSummary = summary;
 
-    try {
-      if (!_isOfflineMode) {
-        await supabase.updateSessionPaths(widget.sessionId, _paths);
-        await supabase.completeTrackingSession(
-          sessionId: widget.sessionId,
-          coveragePercent: coverage,
-          rawGnssData: rawObs,
-          extraData: summary.toSessionExtraData(),
-        );
-      } else {
-        await offline.enqueueSession({
-          'id': widget.sessionId,
-          'property_id': widget.propertyId,
-          if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
-          'start_time': _sessionStartedAt.toIso8601String(),
-          'end_time': DateTime.now().toIso8601String(),
-          'coverage_percent': coverage,
-          'paths': _paths.map((p) => p.toJson()).toList(),
-          'proof_pdf_url': null,
-          'raw_gnss_data': rawObs,
-          'swath_width_feet': _swathWidthFeet,
-        'tank_capacity_gallons': _tankCapacityGallons,
-        'application_rate_per_acre': _applicationRatePerAcre,
-        'application_rate_unit': _applicationRateUnit,
-        'chemical_cost_per_unit': _chemicalCostPerUnit,
-        'overlap_threshold': widget.overlapThreshold,
-        'created_at': _sessionStartedAt.toIso8601String(),
-          'is_completed': true,
-          ...summary.toSessionExtraData(),
-        });
+    var savedOffline = _isOfflineMode;
+    if (!savedOffline) {
+      try {
+        await supabase
+            .updateSessionPaths(widget.sessionId, _paths)
+            .timeout(_onlineSaveTimeout);
+        await supabase
+            .completeTrackingSession(
+              sessionId: widget.sessionId,
+              coveragePercent: coverage,
+              rawGnssData: rawObs,
+              extraData: _completionExtraData(summary),
+            )
+            .timeout(_onlineSaveTimeout);
+        try {
+          await offline.removePendingSession(widget.sessionId);
+        } catch (_) {
+          // A leftover draft is harmless; it is skipped by sync.
+        }
+      } catch (_) {
+        // Online save failed: fall back to the offline queue below.
+        savedOffline = true;
       }
-
-      if (!mounted) return;
-      await _showSessionCompleteActions(
-        distance: distance,
-        coverage: coverage,
-        savedOffline: _isOfflineMode,
-        isPartial: true,
-      );
-    } catch (_) {
-      if (!mounted) return;
-      _showSnackBar(
-        AppSnackBar.error('Could not save the partial session.'),
-      );
     }
+
+    if (savedOffline) {
+      final payload = _buildCompletedJobPayload(
+        supabase: supabase,
+        coverage: coverage,
+        rawObs: rawObs,
+        summary: summary,
+      );
+      try {
+        await offline.enqueueSession(payload);
+        _queuedCompletionPayload = payload;
+      } catch (_) {
+        _finishSaving();
+        if (!mounted) return;
+        _showSnackBar(
+          AppSnackBar.error(
+            'Could not save the partial job. Please try again.',
+          ),
+        );
+        _reopenAfterFailedSave();
+        return;
+      }
+    }
+
+    _finishSaving();
+    if (!mounted) return;
+    await _showSessionCompleteActions(
+      distance: distance,
+      coverage: coverage,
+      savedOffline: savedOffline,
+      isPartial: true,
+    );
   }
 
   // ignore: unused_element
@@ -1889,7 +2328,7 @@ Future<void> _stopTracking() async {
                         'avoided_green_areas': avoidedGreenAreas,
                         'no_product_left': noProductLeft,
                         'notes': notesController.text.trim(),
-                        'completed_at': DateTime.now().toIso8601String(),
+                        'completed_at': DateTime.now().toUtc().toIso8601String(),
                       })
                   : null,
               child: const Text('Save Checklist'),
@@ -1915,10 +2354,15 @@ Future<void> _stopTracking() async {
     final estimatedProductUsed = _applicationRatePerAcre == null
         ? null
         : sprayedAreaAcres * _applicationRatePerAcre!;
+    // The tank is measured in gallons but the rate can be in ounces, so
+    // convert before subtracting (128 fl oz per gallon).
+    final estimatedProductUsedGallons = estimatedProductUsed == null
+        ? null
+        : _productAmountInGallons(estimatedProductUsed);
     final remainingProduct =
-        (_tankCapacityGallons == null || estimatedProductUsed == null)
+        (_tankCapacityGallons == null || estimatedProductUsedGallons == null)
             ? null
-            : _tankCapacityGallons! - estimatedProductUsed;
+            : _tankCapacityGallons! - estimatedProductUsedGallons;
     final overlapSavingsEstimate = (_chemicalCostPerUnit == null ||
             _applicationRatePerAcre == null)
         ? null
@@ -1939,6 +2383,13 @@ Future<void> _stopTracking() async {
       partialCompletionReason: partialCompletionReason,
       checklistData: _sessionSummary?.checklistData,
     );
+  }
+
+  /// Converts an amount in the job's rate unit to gallons.
+  double _productAmountInGallons(double amount) {
+    return _applicationRateUnit.trim().toLowerCase() == 'oz'
+        ? amount / 128.0
+        : amount;
   }
 
   double _estimatedSprayedAreaSqMeters() {
@@ -2010,7 +2461,7 @@ Future<void> _stopTracking() async {
       _triggeredLowProductThresholds.add(threshold);
       _showSnackBar(
         AppSnackBar.warning(
-          'Low product - ~${normalizedRemaining.toStringAsFixed(1)} gal left',
+          'Low product: about ${normalizedRemaining.toStringAsFixed(1)} gal left',
         ),
       );
     }
@@ -2768,7 +3219,7 @@ Future<void> _stopTracking() async {
                   const Icon(Icons.pause_circle_outline, color: Colors.white, size: 18),
                   const SizedBox(width: 6),
                   const Expanded(
-                    child: Text('Paused — resume?',
+                    child: Text('Paused, no movement. Resume?',
                         style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
                   ),
                   TextButton(onPressed: _togglePause, child: const Text('Resume')),
@@ -2802,13 +3253,43 @@ Future<void> _stopTracking() async {
                     ),
                   ),
                   TextButton(
-                    onPressed: _savePartialSession,
+                    onPressed: (_isSessionEnded || _isSaving)
+                        ? null
+                        : _confirmFinishPartial,
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.orange,
                       visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
                     ),
-                    child: const Text('Save', style: TextStyle(fontSize: 12)),
+                    child: const Text('Finish as partial',
+                        style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+          ],
+          // Weak GPS hint: fixes are arriving but too inaccurate to record.
+          if (_gpsWeak && _isTracking && !_isSessionEnded) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.gps_not_fixed, color: Colors.amber, size: 16),
+                  SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      'GPS signal weak, points not being recorded',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12),
+                    ),
                   ),
                 ],
               ),
@@ -2884,7 +3365,7 @@ Future<void> _stopTracking() async {
               Expanded(
                 flex: 3,
                 child: ElevatedButton.icon(
-                  onPressed: _togglePause,
+                  onPressed: _isSessionEnded ? null : _togglePause,
                   icon: Icon(_isTracking ? Icons.pause : Icons.play_arrow, size: 22),
                   label: Text(_isTracking ? 'Pause' : 'Resume',
                       style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
@@ -2915,10 +3396,21 @@ Future<void> _stopTracking() async {
               Expanded(
                 flex: 2,
                 child: ElevatedButton.icon(
-                  onPressed: _stopTracking,
-                  icon: const Icon(Icons.stop_circle, size: 20),
-                  label: const Text('Stop',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                  onPressed:
+                      (_isSessionEnded || _isSaving) ? null : _stopTracking,
+                  icon: _isSaving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.stop_circle, size: 20),
+                  label: Text(_isSaving ? 'Saving' : 'Stop',
+                      style: const TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w700)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.red,
                     foregroundColor: Colors.white,
@@ -3067,7 +3559,7 @@ Future<void> _stopTracking() async {
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: Text(
-                        '${summary.estimatedProductUsed!.toStringAsFixed(1)} used · '
+                        '${summary.estimatedProductUsed!.toStringAsFixed(1)} ${summary.applicationRateUnit} used · '
                         '${(summary.remainingProduct ?? 0).clamp(0.0, summary.tankCapacityGallons ?? 0).toStringAsFixed(1)} gal left'
                         '${remainingPercent != null ? ' (${remainingPercent.toStringAsFixed(0)}%)' : ''}',
                         style: const TextStyle(color: Colors.white70, fontSize: 13),
@@ -3095,17 +3587,13 @@ Future<void> _stopTracking() async {
 
 
   Widget _buildCancelJobButton() {
-    final label = _cancelJobArmed
-        ? 'Cancel ($_cancelJobTapsRemaining/3) ${_cancelJobSecondsLeft}s'
-        : 'Cancel Job';
-
     return FloatingActionButton.extended(
       heroTag: 'cancel_job_btn',
-      onPressed: _onCancelJobPressed,
+      onPressed: (_isSessionEnded || _isSaving) ? null : _onCancelJobPressed,
       backgroundColor: const Color(0xCCD32F2F),
       foregroundColor: Colors.white,
       icon: const Icon(Icons.cancel_outlined),
-      label: Text(label),
+      label: const Text('Cancel Job'),
     );
   }
 
@@ -3181,11 +3669,9 @@ Future<void> _stopTracking() async {
                       'Heading adjusts with compass or manual trim.'),
                   subtitle: _reachModeEnabled
                       ? 'Facing ${_headingDirectionLabel(_effectiveReachHeadingDegrees())}'
-                      : 'Off — normal full circle coverage',
+                      : 'Off: normal full circle coverage',
                   value: _reachModeEnabled,
-                  onChanged: _isSessionEnded
-                      ? null
-                      : (v) => setState(() => _reachModeEnabled = v),
+                  onChanged: _isSessionEnded ? null : _setReachModeEnabled,
                 ),
                 if (_reachModeEnabled)
                   Row(
@@ -3236,10 +3722,10 @@ Future<void> _stopTracking() async {
                   title: 'Blackout Mode',
                   trailing: _helpIcon('Blackout Mode',
                       'Blacks out the screen to save battery (especially on OLED). '
-                      'GPS tracking continues. Tap "Show Map" to restore. '
+                      'GPS tracking continues. Tap Restore View to go back. '
                       'On PWAs the OS still controls backlight, but it reduces glare.'),
                   subtitle: _blackoutMode
-                      ? 'Screen dimmed — tap Restore to exit'
+                      ? 'Screen dimmed. Tap Restore View to exit'
                       : 'Dim screen to save battery in the field',
                   value: _blackoutMode,
                   onChanged: _isSessionEnded
@@ -3420,7 +3906,6 @@ Future<void> _stopTracking() async {
     _connectivitySubscription?.cancel();
     _rawGnssSubscription?.cancel();
     _magnetometerStream?.cancel();
-    _cancelJobTimer?.cancel();
     _elapsedTimer?.cancel();
     _wakeLockRefreshTimer?.cancel();
     super.dispose();
@@ -3432,7 +3917,21 @@ Future<void> _stopTracking() async {
         ? (InteractiveFlag.all & ~InteractiveFlag.rotate)
         : InteractiveFlag.all;
 
-    return Scaffold(
+    // Back mid-job asks first instead of silently dropping the job.
+    return PopScope<Object?>(
+      canPop: _isSessionEnded && !_isSaving,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        // Back with the side panel open just closes the panel.
+        final scaffold = _scaffoldKey.currentState;
+        if (scaffold != null && scaffold.isEndDrawerOpen) {
+          scaffold.closeEndDrawer();
+          return;
+        }
+        unawaited(_confirmStopFromBack());
+      },
+      child: Scaffold(
+      key: _scaffoldKey,
       extendBodyBehindAppBar: true,
       endDrawer: _buildAdvancedDrawer(context),
       appBar: AppBar(
@@ -3551,8 +4050,9 @@ Future<void> _stopTracking() async {
                                   .map((cell) => cell.passes)
                                   .reduce(math.max)
                                   .toDouble();
-                              final radius =
-                                  math.max(2.5, _swathWidthFeet * 2.6);
+                              // Meters: half the swath width (feet to m).
+                              final radius = math.max(
+                                  0.5, _swathWidthFeet * 0.3048 / 2);
 
                               return CircleLayer(
                                 circles: heatCells.map((cell) {
@@ -3854,8 +4354,101 @@ Future<void> _stopTracking() async {
                       ),
                     ),
                   ),
+                if (_locationIssue != null && !_isSessionEnded)
+                  Positioned.fill(child: _buildLocationIssueCard()),
               ],
             ),
+      ),
+    );
+  }
+
+  Future<void> _openLocationSettingsForIssue() async {
+    try {
+      if (_locationIssue == _LocationIssue.servicesOff) {
+        await Geolocator.openLocationSettings();
+      } else {
+        await Geolocator.openAppSettings();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      _showSnackBar(
+        AppSnackBar.warning(
+          'Could not open settings. Please turn on location for CoverTrack in your device settings.',
+        ),
+      );
+    }
+  }
+
+  /// Blocking card shown when location is off or not allowed, with a way to
+  /// fix it. Tracking resumes on "Try again" or when the app comes back.
+  Widget _buildLocationIssueCard() {
+    final issue = _locationIssue;
+    var title = 'Location access needed';
+    var message =
+        'CoverTrack needs permission to use your location to record your '
+        'path. Tap Try again to allow it, or open settings.';
+    if (issue == _LocationIssue.servicesOff) {
+      title = 'Location is turned off';
+      message =
+          'CoverTrack needs location to record your path. Turn on location '
+          'in your device settings, then tap Try again.';
+    } else if (issue == _LocationIssue.permissionBlocked) {
+      title = 'Location access is blocked';
+      message =
+          'CoverTrack is not allowed to use your location. Open settings, '
+          'allow location for CoverTrack, then tap Try again.';
+    }
+
+    return ColoredBox(
+      color: Colors.black.withValues(alpha: 0.72),
+      child: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.location_off, size: 36),
+                    const SizedBox(height: 12),
+                    Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(message),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Your job is paused until location works again.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: _openLocationSettingsForIssue,
+                          child: const Text('Open settings'),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: () => unawaited(_startTracking()),
+                          child: const Text('Try again'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

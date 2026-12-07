@@ -3,7 +3,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:logger/logger.dart';
 
 class AppTheme {
-  static const Color primaryColor = Color(0xFF4CAF50);
+  /// Light theme brand green. Darker than Material green 500 so white
+  /// button text stays readable in bright sun (about 5:1 contrast).
+  static const Color primaryColor = Color(0xFF2E7D32);
+
+  /// Brighter brand green for dark backgrounds.
+  static const Color primaryColorOnDark = Color(0xFF4CAF50);
   static const Color accentBlue = Color(0xFF2196F3);
   static const Color lightBackground = Color(0xFFF5F5F5);
   static const Color darkBackground = Color(0xFF121212);
@@ -134,13 +139,15 @@ class AppTheme {
       progressIndicatorTheme: const ProgressIndicatorThemeData(
         color: primaryColor,
       ),
+      // Neutral default. Errors use AppSnackBar.error explicitly, so a plain
+      // "Saved" message is never shown in alarm red.
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: Colors.red.shade700,
+        backgroundColor: colorScheme.inverseSurface,
         contentTextStyle: baseTextTheme.bodyMedium?.copyWith(
-          color: Colors.white,
+          color: colorScheme.onInverseSurface,
           fontWeight: FontWeight.w500,
         ),
-        actionTextColor: Colors.white,
+        actionTextColor: colorScheme.inversePrimary,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusSmall),
@@ -157,9 +164,9 @@ class AppTheme {
 
   static ThemeData darkTheme() {
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: primaryColor,
+      seedColor: primaryColorOnDark,
       brightness: Brightness.dark,
-      primary: primaryColor,
+      primary: primaryColorOnDark,
       secondary: accentBlue,
       surface: const Color(0xFF1D1D1D),
       onSurface: Colors.white,
@@ -187,7 +194,7 @@ class AppTheme {
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: primaryColor,
+          backgroundColor: primaryColorOnDark,
           foregroundColor: Colors.white,
           minimumSize: const Size(0, 56),
           textStyle: baseTextTheme.labelLarge?.copyWith(
@@ -253,15 +260,17 @@ class AppTheme {
         ),
       ),
       progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: primaryColor,
+        color: primaryColorOnDark,
       ),
+      // Neutral default. Errors use AppSnackBar.error explicitly, so a plain
+      // "Saved" message is never shown in alarm red.
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: Colors.red.shade700,
+        backgroundColor: colorScheme.inverseSurface,
         contentTextStyle: baseTextTheme.bodyMedium?.copyWith(
-          color: Colors.white,
+          color: colorScheme.onInverseSurface,
           fontWeight: FontWeight.w500,
         ),
-        actionTextColor: Colors.white,
+        actionTextColor: colorScheme.inversePrimary,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusSmall),

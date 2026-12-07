@@ -12,6 +12,7 @@ class WeatherSnapshot {
     required this.weatherCode,
     required this.description,
     required this.fetchedAt,
+    this.locationKey,
   });
 
   final double temperatureF;
@@ -21,6 +22,10 @@ class WeatherSnapshot {
   final String description;
   final DateTime fetchedAt;
 
+  /// Rounded location the weather was fetched for (see
+  /// [WeatherService.locationKey]). Null for old cache entries.
+  final String? locationKey;
+
   Map<String, dynamic> toJson() {
     return {
       'temperature_f': temperatureF,
@@ -29,6 +34,7 @@ class WeatherSnapshot {
       'weather_code': weatherCode,
       'description': description,
       'fetched_at': fetchedAt.toIso8601String(),
+      if (locationKey != null) 'location_key': locationKey,
     };
   }
 
@@ -54,6 +60,8 @@ class WeatherSnapshot {
     final fetchedAt = DateTime.tryParse(fetchedAtRaw);
     if (fetchedAt == null) return null;
 
+    final locationKey = json['location_key']?.toString();
+
     return WeatherSnapshot(
       temperatureF: temp.toDouble(),
       windMph: wind.toDouble(),
@@ -61,6 +69,8 @@ class WeatherSnapshot {
       weatherCode: code.toInt(),
       description: description,
       fetchedAt: fetchedAt,
+      locationKey:
+          (locationKey == null || locationKey.isEmpty) ? null : locationKey,
     );
   }
 }
@@ -83,6 +93,13 @@ class WeatherService {
   static const String _cacheKey = 'dashboard_weather_cache_v1';
   static const Duration _maxCacheAge = Duration(hours: 6);
 
+  /// Location rounded to 2 decimals (about 1 km). Cached weather is only
+  /// reused for the same rounded spot, so driving to another town never
+  /// shows the last town's wind and rain as if it were current.
+  static String locationKey(double latitude, double longitude) {
+    return '${latitude.toStringAsFixed(2)},${longitude.toStringAsFixed(2)}';
+  }
+
   Future<WeatherFetchResult> fetchWithFallback({
     required double latitude,
     required double longitude,
@@ -93,12 +110,26 @@ class WeatherService {
       );
     }
 
+    final key = locationKey(latitude, longitude);
+
     try {
-      final snapshot = await _fetchLiveWithRetry(latitude, longitude);
+      final live = await _fetchLiveWithRetry(latitude, longitude);
+      final snapshot = WeatherSnapshot(
+        temperatureF: live.temperatureF,
+        windMph: live.windMph,
+        rainChancePercent: live.rainChancePercent,
+        weatherCode: live.weatherCode,
+        description: live.description,
+        fetchedAt: live.fetchedAt,
+        locationKey: key,
+      );
       await _cacheSnapshot(snapshot);
       return WeatherFetchResult(snapshot: snapshot, fromCache: false);
     } catch (_) {
-      final cached = await _loadCachedSnapshot(maxAge: _maxCacheAge);
+      final cached = await _loadCachedSnapshot(
+        maxAge: _maxCacheAge,
+        locationKey: key,
+      );
       if (cached != null) {
         return WeatherFetchResult(
           snapshot: cached,
@@ -108,7 +139,7 @@ class WeatherService {
         );
       }
 
-      final stale = await _loadCachedSnapshot();
+      final stale = await _loadCachedSnapshot(locationKey: key);
       if (stale != null) {
         return WeatherFetchResult(
           snapshot: stale,
@@ -250,11 +281,20 @@ class WeatherService {
   }
 
   Future<void> _cacheSnapshot(WeatherSnapshot snapshot) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_cacheKey, jsonEncode(snapshot.toJson()));
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_cacheKey, jsonEncode(snapshot.toJson()));
+    } catch (_) {
+      // Caching is best effort; live weather is still shown.
+    }
   }
 
-  Future<WeatherSnapshot?> _loadCachedSnapshot({Duration? maxAge}) async {
+  /// Loads the cached snapshot. When [locationKey] is given, a snapshot
+  /// from a different (or unknown) location is ignored.
+  Future<WeatherSnapshot?> _loadCachedSnapshot({
+    Duration? maxAge,
+    String? locationKey,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_cacheKey);
@@ -264,6 +304,10 @@ class WeatherService {
       final snapshot =
           WeatherSnapshot.fromJson(Map<String, dynamic>.from(decoded));
       if (snapshot == null) return null;
+
+      if (locationKey != null && snapshot.locationKey != locationKey) {
+        return null;
+      }
 
       if (maxAge != null &&
           DateTime.now().difference(snapshot.fetchedAt) > maxAge) {
@@ -276,14 +320,20 @@ class WeatherService {
     }
   }
 
-  String _weatherCodeToDesc(int code) {
+  String _weatherCodeToDesc(int code) => describeWeatherCode(code);
+
+  /// Plain label for a WMO weather code (as used by Open-Meteo).
+  static String describeWeatherCode(int code) {
     if (code == 0) return 'Clear sky';
     if (code <= 3) return 'Partly cloudy';
     if (code <= 48) return 'Foggy';
     if (code <= 55) return 'Drizzle';
+    if (code <= 57) return 'Freezing drizzle';
     if (code <= 65) return 'Rainy';
+    if (code <= 67) return 'Freezing rain';
     if (code <= 77) return 'Snowy';
     if (code <= 82) return 'Rain showers';
-    return 'Stormy';
+    if (code <= 86) return 'Snow showers';
+    return 'Thunderstorm';
   }
 }

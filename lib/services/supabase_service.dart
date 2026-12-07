@@ -168,7 +168,7 @@ class SupabaseService {
         'overlap_threshold': 25,
         'first_login': true,
         'has_seen_onboarding': true,
-        'created_at': DateTime.now().toIso8601String(),
+        'created_at': DateTime.now().toUtc().toIso8601String(),
       });
       _logger.i('User profile created: $userId');
     } catch (e) {
@@ -202,72 +202,45 @@ class SupabaseService {
     }
   }
 
-  /// Increment active_maps_count after successful property/map creation
-  /// Attempts to use RPC, falls back to read-update if not available
-  Future<void> incrementActiveMapsCount(String userId) async {
-    try {
-      // Try RPC first (most atomic and efficient)
-      try {
-        await _client.rpc(DbNames.incrementActiveMaps, params: {'user_id': userId});
-        _logger.i('Active maps count incremented via RPC for user: $userId');
-        return;
-      } catch (rpcError) {
-        _logger.w('RPC not available, falling back to manual update');
-      }
-
-      // Fallback: Fetch current value, increment, and update
-      final current = await _client
-          .from(DbNames.profiles)
-          .select('active_maps_count')
-          .eq('id', userId)
-          .single();
-
-      final newCount =
-          ((current['active_maps_count'] as num?) ?? 0).toInt() + 1;
-
-      await _client
-          .from(DbNames.profiles)
-          .update({'active_maps_count': newCount}).eq('id', userId);
-
-      _logger.i(
-          'Active maps count incremented manually for user: $userId (new: $newCount)');
-    } catch (e) {
-      _logger.e('Increment active maps count error: $e');
-    }
-  }
-
-  /// Fetch all authenticated users (for assignment/team selection)
-  Future<List<UserProfile>> fetchAllUsers() async {
-    try {
-      final response = await _client
-          .from(DbNames.profiles)
-          .select()
-          .order('email', ascending: true);
-
-      return (response as List)
-          .map((u) => UserProfile.fromJson(u as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      _logger.e('Fetch all users error: $e');
-      return [];
-    }
-  }
-
-  /// Fetch workers that can be assigned to corporate properties.
+  /// Workers a company admin can assign: the workers already on any of the
+  /// admin's properties. Add someone new with [findWorkerByEmail].
   Future<List<UserProfile>> fetchAssignableWorkers() async {
-    try {
-      final response = await _client
-          .from(DbNames.profiles)
-          .select()
-          .eq('role', 'worker')
-          .order('email', ascending: true);
+    final adminId = currentUserId;
+    if (adminId == null) return [];
+    return fetchTeamWorkers(adminId);
+  }
 
-      return (response as List)
-          .map((u) => UserProfile.fromJson(u as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      _logger.e('Fetch assignable workers error: $e');
-      return [];
+  /// Look up a CoverTrack worker account by its exact email, for a company
+  /// admin adding someone to a property. Returns null when no worker account
+  /// uses that email. Needs migration 021 (ct_find_worker_by_email).
+  Future<UserProfile?> findWorkerByEmail(String email) async {
+    final trimmed = email.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final response = await _client.rpc(
+        DbNames.findWorkerByEmail,
+        params: {'worker_email': trimmed},
+      );
+      Map<String, dynamic>? row;
+      if (response is List && response.isNotEmpty && response.first is Map) {
+        row = Map<String, dynamic>.from(response.first as Map);
+      } else if (response is Map) {
+        row = Map<String, dynamic>.from(response);
+      }
+      if (row == null || row['id'] == null) return null;
+      return UserProfile(
+        id: row['id'].toString(),
+        email: row['email']?.toString() ?? trimmed,
+        role: row['role']?.toString() ?? 'worker',
+        tier: 'hobbyist',
+        createdAt: DateTime.now(),
+      );
+    } on PostgrestException catch (e) {
+      _logger.e('Find worker by email error: ${e.message}');
+      if (e.message.contains('company accounts only')) {
+        throw Exception('Only company accounts can add workers.');
+      }
+      throw Exception("Couldn't look up that email. Check your connection and try again.");
     }
   }
 
@@ -572,7 +545,7 @@ class SupabaseService {
       'notes': notes,
       'assigned_to': [],
       'map_geojson': mapGeojson,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
     };
 
     try {
@@ -600,10 +573,28 @@ class SupabaseService {
     }
   }
 
+  static const String _noPermissionMessage =
+      "You don't have permission to change this property.";
+
+  /// Runs an update on one property and throws a friendly error when no row
+  /// changed. Without this, row level security turns a refused update into a
+  /// silent success.
+  Future<void> _updateOwnedProperty(
+      String propertyId, Map<String, dynamic> data) async {
+    final rows = await _client
+        .from(DbNames.properties)
+        .update(data)
+        .eq('id', propertyId)
+        .select('id');
+    if ((rows as List).isEmpty) {
+      throw Exception(_noPermissionMessage);
+    }
+  }
+
   Future<void> updateProperty(
       String propertyId, Map<String, dynamic> data) async {
     try {
-      await _client.from(DbNames.properties).update(data).eq('id', propertyId);
+      await _updateOwnedProperty(propertyId, data);
       _logger.i('Property updated: $propertyId');
     } catch (e) {
       _logger.e('Update property error: $e');
@@ -614,7 +605,14 @@ class SupabaseService {
   /// Delete a property and sync active maps count.
   Future<void> deleteProperty(String propertyId) async {
     try {
-      await _client.from(DbNames.properties).delete().eq('id', propertyId);
+      final rows = await _client
+          .from(DbNames.properties)
+          .delete()
+          .eq('id', propertyId)
+          .select('id');
+      if ((rows as List).isEmpty) {
+        throw Exception(_noPermissionMessage);
+      }
       _logger.i('Property deleted: $propertyId');
       await syncCurrentUserActiveMapsCount();
     } catch (e) {
@@ -629,9 +627,9 @@ class SupabaseService {
     required List<String> assignedTo,
   }) async {
     try {
-      await _client.from(DbNames.properties).update({
+      await _updateOwnedProperty(propertyId, {
         'assigned_to': assignedTo,
-      }).eq('id', propertyId);
+      });
       _logger.i(
           'Property assignments updated: $propertyId (${assignedTo.length} workers)');
     } catch (e) {
@@ -646,9 +644,9 @@ class SupabaseService {
     required List<Map<String, dynamic>> zones,
   }) async {
     try {
-      await _client.from(DbNames.properties).update({
+      await _updateOwnedProperty(propertyId, {
         'exclusion_zones': zones,
-      }).eq('id', propertyId);
+      });
       _logger.i('Exclusion zones updated: $propertyId (${zones.length} zones)');
     } catch (e) {
       _logger.e('Update exclusion zones error: $e');
@@ -662,9 +660,9 @@ class SupabaseService {
     required Map<String, dynamic>? outerBoundary,
   }) async {
     try {
-      await _client.from(DbNames.properties).update({
+      await _updateOwnedProperty(propertyId, {
         'outer_boundary': outerBoundary,
-      }).eq('id', propertyId);
+      });
       _logger.i('Outer boundary updated: $propertyId');
     } catch (e) {
       _logger.e('Update outer boundary error: $e');
@@ -678,9 +676,9 @@ class SupabaseService {
     required Map<String, dynamic>? recommendedPath,
   }) async {
     try {
-      await _client.from(DbNames.properties).update({
+      await _updateOwnedProperty(propertyId, {
         'recommended_path': recommendedPath,
-      }).eq('id', propertyId);
+      });
       _logger.i('Recommended path updated: $propertyId');
     } catch (e) {
       _logger.e('Update recommended path error: $e');
@@ -711,7 +709,7 @@ class SupabaseService {
     final fullPayload = {
       'property_id': propertyId,
       'user_id': userId,
-      'start_time': DateTime.now().toIso8601String(),
+      'start_time': DateTime.now().toUtc().toIso8601String(),
       'paths': [],
       'coverage_percent': null,
       'proof_pdf_url': null,
@@ -720,17 +718,17 @@ class SupabaseService {
       'application_rate_unit': applicationRateUnit,
       'chemical_cost_per_unit': chemicalCostPerUnit,
       'overlap_threshold': overlapThreshold,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
     };
 
     final fallbackPayload = {
       'property_id': propertyId,
       'user_id': userId,
-      'start_time': DateTime.now().toIso8601String(),
+      'start_time': DateTime.now().toUtc().toIso8601String(),
       'paths': [],
       'coverage_percent': null,
       'proof_pdf_url': null,
-      'created_at': DateTime.now().toIso8601String(),
+      'created_at': DateTime.now().toUtc().toIso8601String(),
     };
 
     try {
@@ -828,7 +826,7 @@ class SupabaseService {
   }) async {
     try {
       final payload = <String, dynamic>{
-        'end_time': DateTime.now().toIso8601String(),
+        'end_time': DateTime.now().toUtc().toIso8601String(),
         'coverage_percent': coveragePercent,
         'proof_pdf_url': proofPdfUrl,
       };
@@ -839,10 +837,14 @@ class SupabaseService {
         payload.addAll(extraData);
       }
 
-      await _client
+      final rows = await _client
           .from(DbNames.trackingSessions)
           .update(payload)
-          .eq('id', sessionId);
+          .eq('id', sessionId)
+          .select('id');
+      if ((rows as List).isEmpty) {
+        throw Exception("This job couldn't be saved to your account.");
+      }
       _logger.i('Tracking session completed: $sessionId');
     } catch (e) {
       _logger.e('Complete tracking session error: $e');
@@ -921,8 +923,8 @@ class SupabaseService {
           .from(DbNames.trackingSessions)
           .select()
           .eq('user_id', userId)
-          .gte('start_time', dateFrom.toIso8601String())
-          .lte('start_time', dateTo.toIso8601String())
+          .gte('start_time', dateFrom.toUtc().toIso8601String())
+          .lte('start_time', dateTo.toUtc().toIso8601String())
           .order('start_time', ascending: false);
 
       return (response as List)
@@ -934,53 +936,37 @@ class SupabaseService {
     }
   }
 
-  /// Fetch sessions for all workers of a corporate admin within a date range
+  /// Jobs recorded on a company admin's properties within a date range,
+  /// grouped by the worker who recorded them (the admin's own jobs included).
+  /// Needs migration 021, which lets owners read jobs on their properties.
   Future<Map<String, List<TrackingSession>>> fetchTeamSessions(
     String adminId, {
     required DateTime dateFrom,
     required DateTime dateTo,
   }) async {
     try {
-      // First, get all properties owned by this admin
-      final properties =
-          await _client.from(DbNames.properties).select().eq('owner_id', adminId);
+      final properties = await _client
+          .from(DbNames.properties)
+          .select('id')
+          .eq('owner_id', adminId);
+      final propertyIds = [
+        for (final prop in properties as List) prop['id'].toString(),
+      ];
+      if (propertyIds.isEmpty) return {};
 
-      if (properties.isEmpty) return {};
+      final rows = await _client
+          .from(DbNames.trackingSessions)
+          .select()
+          .inFilter('property_id', propertyIds)
+          .gte('start_time', dateFrom.toUtc().toIso8601String())
+          .lte('start_time', dateTo.toUtc().toIso8601String())
+          .order('start_time', ascending: false);
 
       final Map<String, List<TrackingSession>> teamSessions = {};
-
-      // For each property, get assigned workers
-      for (final prop in properties as List) {
-        final assignedTo = prop['assigned_to'] as List? ?? [];
-
-        // Get sessions for each assigned worker on this property
-        for (final workerId in assignedTo) {
-          try {
-            final sessions = await _client
-                .from(DbNames.trackingSessions)
-                .select()
-                .eq('user_id', workerId)
-                .eq('property_id', prop['id'])
-                .gte('start_time', dateFrom.toIso8601String())
-                .lte('start_time', dateTo.toIso8601String())
-                .order('start_time', ascending: false);
-
-            if (!teamSessions.containsKey(workerId)) {
-              teamSessions[workerId] = [];
-            }
-
-            teamSessions[workerId]!.addAll(
-              (sessions as List)
-                  .map((s) =>
-                      TrackingSession.fromJson(s as Map<String, dynamic>))
-                  .toList(),
-            );
-          } catch (e) {
-            _logger.w('Error fetching sessions for worker $workerId: $e');
-          }
-        }
+      for (final row in rows as List) {
+        final session = TrackingSession.fromJson(row as Map<String, dynamic>);
+        teamSessions.putIfAbsent(session.userId, () => []).add(session);
       }
-
       return teamSessions;
     } catch (e) {
       _logger.e('Fetch team sessions analytics error: $e');

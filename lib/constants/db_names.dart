@@ -2,7 +2,8 @@
 ///
 /// CoverTrack shares a Supabase project with other apps, so everything it
 /// owns there carries a `ct_` (tables, functions) or `ct-` (buckets) prefix.
-/// The matching schema is in migrations/020_covertrack_shared_project.sql.
+/// The matching schema is in migrations/020_covertrack_shared_project.sql
+/// and migrations/021_covertrack_rls_and_map_limits.sql.
 class DbNames {
   DbNames._();
 
@@ -14,6 +15,7 @@ class DbNames {
   static const String incrementActiveMaps = 'ct_increment_active_maps';
   static const String checkMapLimit = 'ct_check_map_limit';
   static const String checkUserCanAddMap = 'ct_check_user_can_add_map';
+  static const String findWorkerByEmail = 'ct_find_worker_by_email';
 
   static const String proofPdfsBucket = 'ct-proof-pdfs';
   static const String orthomosaicsBucket = 'ct-orthomosaics';

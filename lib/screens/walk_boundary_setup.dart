@@ -15,6 +15,7 @@ class WalkBoundarySetupScreen extends StatefulWidget {
   }) : super(key: key);
 
   final Property property;
+  /// Refreshes the property after a boundary was saved.
   final Future<void> Function() onSaved;
 
   @override
@@ -25,26 +26,26 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
   bool _saving = false;
 
   // Option 1: GPS walk using the full SetupBoundaryScreen wizard.
+  // The wizard saves, calls onSaved and closes itself with `true`.
   Future<void> _openGpsWalk() async {
     if (!mounted) return;
-    await Navigator.push(
+    final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => SetupBoundaryScreen(
           property: widget.property,
-          onSaved: () async {
-            await widget.onSaved();
-            if (mounted) Navigator.of(context).pop();
-          },
+          onSaved: widget.onSaved,
         ),
       ),
     );
+    if (!mounted || result != true) return;
+    Navigator.of(context).pop(true);
   }
 
-  // Option 2: tap two diagonal corners → axis-aligned rectangle.
+  // Option 2: tap two diagonal corners to make a rectangle.
   Future<void> _openBoxBoundary() async {
     if (!mounted) return;
-    await Navigator.push(
+    final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => BoxBoundaryDrawScreen(
@@ -53,15 +54,13 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
         ),
       ),
     );
-    if (!mounted) return;
-    await widget.onSaved();
-    if (mounted) Navigator.of(context).pop();
+    await _finishIfSaved(result);
   }
 
-  // Option 3: legacy tap-to-draw polygon (kept for power users).
+  // Option 3: tap-to-draw polygon (kept for power users).
   Future<void> _openTapDraw() async {
     if (!mounted) return;
-    await Navigator.push(
+    final result = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => OuterBoundaryDrawScreen(
@@ -70,12 +69,28 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
         ),
       ),
     );
-    if (!mounted) return;
-    await widget.onSaved();
-    if (mounted) Navigator.of(context).pop();
+    await _finishIfSaved(result);
   }
 
-  Future<void> _saveOuterBoundary(List<LatLng>? boundaryPoints) async {
+  /// Draw screens close with `true` only after a successful save. Cancel or
+  /// the back button leave this chooser open.
+  Future<void> _finishIfSaved(bool? result) async {
+    if (!mounted || result != true) return;
+    try {
+      await widget.onSaved();
+    } catch (_) {
+      // Saved already; a failed refresh is picked up on the next load.
+    }
+    if (mounted) Navigator.of(context).pop(true);
+  }
+
+  /// Throws on failure (with a friendly message from the service) so the
+  /// draw screen stays open and shows it.
+  Future<void> _saveOuterBoundary(
+    List<LatLng>? boundaryPoints, {
+    List<LatLng>? rawCorners,
+    double? bufferFeet,
+  }) async {
     final supabase = context.read<SupabaseService>();
 
     if (boundaryPoints == null || boundaryPoints.length < 4) {
@@ -86,25 +101,20 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
       return;
     }
 
-    final geoJsonBoundary = {
-      'type': 'Polygon',
-      'coordinates': [
-        boundaryPoints
-            .map((p) => [p.longitude, p.latitude])
-            .toList(growable: false),
-      ],
-    };
-
     await supabase.updateOuterBoundary(
       propertyId: widget.property.id,
-      outerBoundary: geoJsonBoundary,
+      outerBoundary: buildOuterBoundaryGeoJson(
+        boundaryPoints,
+        rawCorners: rawCorners,
+        bufferFeet: bufferFeet,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Walk Boundary Setup')),
+      appBar: AppBar(title: const Text('Set Up Boundary')),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -208,7 +218,9 @@ class _BoundaryOptionCard extends StatelessWidget {
               color: isDisabled ? Colors.grey.shade300 : color.withValues(alpha: 0.6),
             ),
             borderRadius: BorderRadius.circular(14),
-            color: isDisabled ? Colors.grey.shade100 : color.withValues(alpha: 0.07),
+            color: isDisabled
+                ? Theme.of(context).disabledColor.withValues(alpha: 0.06)
+                : color.withValues(alpha: 0.07),
           ),
           child: Row(
             children: [
@@ -240,8 +252,8 @@ class _BoundaryOptionCard extends StatelessWidget {
                       subtitle,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: isDisabled
-                                ? Colors.grey.shade400
-                                : Colors.grey.shade600,
+                                ? Theme.of(context).disabledColor
+                                : Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
                     ),
                   ],

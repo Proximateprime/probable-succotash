@@ -11,7 +11,10 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../models/property_model.dart';
 import '../services/supabase_service.dart';
+import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
+import 'outer_boundary_draw_screen.dart'
+    show kNeutralMapCenter, kNeutralMapZoom, lastKnownDeviceLocation;
 
 enum BoundarySetupStep { outer, zones }
 
@@ -35,7 +38,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   static const String _satelliteUrlTemplate =
       'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}';
   final MapController _mapController = MapController();
-  final Distance _distance = const Distance();
+  final Distance _distance = const Distance(roundResult: false);
 
   BoundarySetupStep _step = BoundarySetupStep.outer;
   WalkSegmentType? _activeWalkType;
@@ -43,11 +46,17 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   bool _isSaving = false;
   bool _isWalking = false;
 
-  LatLng _mapCenter = const LatLng(34.1656, -84.7999);
+  LatLng _mapCenter = kNeutralMapCenter;
+  double _initialZoom = kNeutralMapZoom;
   final double _mapZoom = 18;
+  bool _hasSeed = false;
   LatLng? _currentGps;
+  double? _currentAccuracy;
 
   List<LatLng> _outerBoundary = [];
+  // True once the outer boundary is walked again here. Until then the saved
+  // boundary is kept as is, with its properties (raw coordinates, buffer).
+  bool _outerBoundaryRewalked = false;
   final List<_WalkSpecialZone> _specialZones = [];
   final List<_WalkExclusionZone> _exclusionZones = [];
   final List<LatLng> _activeTrail = [];
@@ -78,6 +87,9 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   static const double _walkAutoAddAccuracyThresholdMeters = 6;
   static const double _walkPoorGpsWarningThresholdMeters = 8;
   static const double _walkJumpThresholdMeters = 5;
+  static const double _walkSpeedAllowanceMetersPerSecond = 2.5;
+  static const double _walkJumpClusterMeters = 3;
+  static const int _walkJumpAcceptAfter = 3;
   static const double _walkMaxSpeedMph = 10;
   static const double _walkAutoCloseDistanceMeters = 10;
   static const int _walkPoorGpsConsecutiveLimit = 5;
@@ -117,10 +129,10 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   int _filteredWalkPoints = 0;
   int _poorGpsStreak = 0;
   bool _manualPointMode = false;
-  bool _showGpsDebug = false;
   bool _poorGpsPromptShown = false;
   bool _pathNotClosedWarning = false;
   LatLng? _rejectedJumpPoint;
+  int _jumpRejectStreak = 0;
 
 
   @override
@@ -138,7 +150,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     super.dispose();
   }
 
-  void _showSnack(String message, {Color? color}) {
+  void _showSnack(String message, {Color? color, SnackBarAction? action}) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
@@ -146,8 +158,31 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       SnackBar(
         content: Text(message),
         backgroundColor: color,
+        action: action,
+        duration: Duration(seconds: action == null ? 4 : 6),
       ),
     );
+  }
+
+  /// Explains a missing location permission, with a shortcut to Settings
+  /// when the user has to turn it on there.
+  void _showPermissionHelp(LocationPermission permission) {
+    if (permission == LocationPermission.deniedForever) {
+      _showSnack(
+        'Location is turned off for CoverTrack. Turn it on in Settings to walk a boundary.',
+        color: Colors.red.shade700,
+        action: SnackBarAction(
+          label: 'Open settings',
+          textColor: Colors.white,
+          onPressed: () {
+            Geolocator.openAppSettings();
+          },
+        ),
+      );
+      return;
+    }
+    _showSnack('Location permission is needed to walk a boundary.',
+        color: Colors.red.shade700);
   }
 
   void _loadExistingGeometry() {
@@ -224,11 +259,25 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
           (bounds.north + bounds.south) / 2,
           (bounds.east + bounds.west) / 2,
         );
+        _initialZoom = _mapZoom;
+        _hasSeed = true;
       }
     }
   }
 
   Future<void> _primeCurrentLocation() async {
+    if (!_hasSeed) {
+      // Jump close to the user straight away, before a fresh fix arrives.
+      final lastKnown = await lastKnownDeviceLocation();
+      if (!mounted) return;
+      if (lastKnown != null) {
+        try {
+          _mapController.move(lastKnown, _mapZoom);
+        } catch (_) {
+          // Map not ready yet.
+        }
+      }
+    }
     try {
       final permission = await Geolocator.checkPermission();
       var granted = permission == LocationPermission.always ||
@@ -250,8 +299,11 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       final point = LatLng(position.latitude, position.longitude);
       setState(() {
         _currentGps = point;
+        _currentAccuracy =
+            position.accuracy.isFinite ? position.accuracy : null;
       });
-      _mapController.move(point, _mapZoom);
+      // Only follow the GPS when we have no saved boundary to show.
+      if (!_hasSeed) _mapController.move(point, _mapZoom);
     } catch (_) {
       // Keep map centered on boundary seed/default fallback.
     }
@@ -265,28 +317,38 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!mounted) return;
       if (!serviceEnabled) {
-        _showSnack('Enable location services to use walk setup.',
-            color: Colors.orange.shade800);
+        _showSnack(
+          'Turn on location services to walk a boundary.',
+          color: Colors.orange.shade800,
+          action: SnackBarAction(
+            label: 'Turn on',
+            textColor: Colors.white,
+            onPressed: () {
+              Geolocator.openLocationSettings();
+            },
+          ),
+        );
         return;
       }
 
-      final permission = await Geolocator.checkPermission();
-      var granted = permission == LocationPermission.always ||
+      var permission = await Geolocator.checkPermission();
+      if (!mounted) return;
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (!mounted) return;
+      }
+      final granted = permission == LocationPermission.always ||
           permission == LocationPermission.whileInUse;
       if (!granted) {
-        final request = await Geolocator.requestPermission();
-        granted = request == LocationPermission.always ||
-            request == LocationPermission.whileInUse;
-      }
-
-      if (!granted) {
-        _showSnack('Location permission is required for walking setup.',
-            color: Colors.red.shade700);
+        _showPermissionHelp(permission);
         return;
       }
 
       await _positionSubscription?.cancel();
+      _positionSubscription = null;
+      if (!mounted) return;
 
       final preparedSeed = List<LatLng>.from(seedTrail ?? const []);
       if (preparedSeed.length >= 2 &&
@@ -303,6 +365,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
         _manualPointMode = false;
         _pathNotClosedWarning = false;
         _rejectedJumpPoint = null;
+        _jumpRejectStreak = 0;
         _lastAcceptedSampleAt = null;
         _filteredWalkPoints = 0;
         _poorGpsStreak = 0;
@@ -313,16 +376,13 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       });
 
       await WakelockPlus.enable();
+      if (!mounted || !_isWalking) return;
 
       final current = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.bestForNavigation,
       );
+      if (!mounted || !_isWalking) return;
       _acceptSample(current, force: true);
-
-      _showSnack(
-        'For best accuracy, use High-Accuracy GPS mode (Android only) or external receiver.',
-        color: Colors.blueGrey.shade800,
-      );
 
       _positionSubscription = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
@@ -335,34 +395,33 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
         },
         onError: (_) {
           _positionSubscription?.cancel();
-          if (mounted) {
-            setState(() {
-              _isWalking = false;
-              _activeWalkType = null;
-              _activeTrail.clear();
-              _lastAcceptedSampleAt = null;
-              _recentGoodWalkPoints.clear();
-            });
-          }
+          _positionSubscription = null;
+          if (!mounted) return;
+          setState(() {
+            _isWalking = false;
+            _activeWalkType = null;
+            _activeTrail.clear();
+            _lastAcceptedSampleAt = null;
+            _recentGoodWalkPoints.clear();
+          });
           WakelockPlus.disable();
-          _showSnack('GPS stream interrupted. Try starting the walk again.',
+          _showSnack('GPS signal was interrupted. Start the walk again.',
               color: Colors.red.shade700);
         },
       );
     } catch (_) {
       await _positionSubscription?.cancel();
       _positionSubscription = null;
-      if (mounted) {
-        setState(() {
-          _isWalking = false;
-          _activeWalkType = null;
-          _activeTrail.clear();
-          _lastAcceptedSampleAt = null;
-          _recentGoodWalkPoints.clear();
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _isWalking = false;
+        _activeWalkType = null;
+        _activeTrail.clear();
+        _lastAcceptedSampleAt = null;
+        _recentGoodWalkPoints.clear();
+      });
       WakelockPlus.disable();
-      _showSnack('Could not start walk mode. Please try again.',
+      _showSnack('Could not start the walk. Please try again.',
           color: Colors.red.shade700);
     }
   }
@@ -378,6 +437,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
     setState(() {
       _currentGps = rawPoint;
+      _currentAccuracy = position.accuracy.isFinite ? position.accuracy : null;
     });
 
     if (!_isWalking) return false;
@@ -400,8 +460,16 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
           !_poorGpsPromptShown) {
         _poorGpsPromptShown = true;
         _showSnack(
-          'Poor GPS - points may be off. Switch to manual point add?',
+          'Weak GPS signal. Points may be off. Switch to manual mode and tap Add point at each corner?',
           color: Colors.orange.shade800,
+          action: SnackBarAction(
+            label: 'Manual mode',
+            textColor: Colors.white,
+            onPressed: () {
+              if (!mounted) return;
+              setState(() => _manualPointMode = true);
+            },
+          ),
         );
       }
     } else {
@@ -427,12 +495,37 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     final lastAccepted = _activeTrail.isEmpty ? null : _activeTrail.last;
     if (lastAccepted != null) {
       final movedMeters = _distance.as(LengthUnit.Meter, lastAccepted, rawPoint);
-      if (!force && movedMeters > _walkJumpThresholdMeters) {
-        setState(() {
-          _filteredWalkPoints += 1;
-          _rejectedJumpPoint = rawPoint;
-        });
-        return false;
+      // Manual taps are the user's own call, so only GPS samples are checked.
+      if (!force && !manualTap) {
+        // The longer since the last good point (for example after a GPS
+        // dropout), the further the walker may honestly have gone.
+        final elapsedSeconds = _lastAcceptedSampleAt == null
+            ? 0.0
+            : now.difference(_lastAcceptedSampleAt!).inMilliseconds / 1000.0;
+        final allowedJump = math.max(
+          _walkJumpThresholdMeters,
+          elapsedSeconds * _walkSpeedAllowanceMetersPerSecond + accuracy,
+        );
+        if (movedMeters > allowedJump) {
+          final previousReject = _rejectedJumpPoint;
+          final consistent = previousReject != null &&
+              _distance.as(LengthUnit.Meter, previousReject, rawPoint) <=
+                  _walkJumpClusterMeters;
+          _jumpRejectStreak = consistent ? _jumpRejectStreak + 1 : 1;
+          if (_jumpRejectStreak < _walkJumpAcceptAfter) {
+            setState(() {
+              _filteredWalkPoints += 1;
+              _rejectedJumpPoint = rawPoint;
+            });
+            return false;
+          }
+          // Several fixes agree on the new spot, so the walker really is
+          // there. Accept it and restart smoothing from here.
+          _jumpRejectStreak = 0;
+          _recentGoodWalkPoints.clear();
+        } else {
+          _jumpRejectStreak = 0;
+        }
       }
 
       final minMoveMeters = math.max(0.8, math.min(2.5, accuracy * 0.22));
@@ -484,7 +577,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       final recorded = _acceptSample(current, manualTap: true);
       if (!recorded) {
         _showSnack(
-          'Point not added. Wait for a better GPS fix (< ${_walkAutoAddAccuracyThresholdMeters.toStringAsFixed(0)} m).',
+          'Point not added. Wait for a better GPS fix (under ${_walkAutoAddAccuracyThresholdMeters.toStringAsFixed(0)} m).',
           color: Colors.orange.shade800,
         );
       }
@@ -524,12 +617,17 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
   void _cancelWalk() {
     _positionSubscription?.cancel();
+    _positionSubscription = null;
     WakelockPlus.disable();
     setState(() {
       _isWalking = false;
       _activeWalkType = null;
       _activeTrail.clear();
+      _recentGoodWalkPoints.clear();
       _lastAcceptedSampleAt = null;
+      _rejectedJumpPoint = null;
+      _jumpRejectStreak = 0;
+      _pathNotClosedWarning = false;
     });
   }
 
@@ -550,7 +648,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       if (closeDistance > _walkAutoCloseDistanceMeters) {
         setState(() => _pathNotClosedWarning = true);
         _showSnack(
-          'Path not closed - bad GPS at end?',
+          'The end of your walk is more than ${_walkAutoCloseDistanceMeters.toStringAsFixed(0)} m from the start. Walk back to the start or tap Snap to start.',
           color: Colors.orange.shade800,
         );
         return;
@@ -594,6 +692,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       switch (_activeWalkType!) {
         case WalkSegmentType.outer:
           _outerBoundary = closed;
+          _outerBoundaryRewalked = true;
           _step = BoundarySetupStep.zones;
           break;
         case WalkSegmentType.fullZone:
@@ -693,8 +792,16 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context, null),
-              child: const Text('Skip Note'),
+              // Keeps the chosen type; only the note is left out.
+              onPressed: () => Navigator.pop(
+                context,
+                _ExclusionZoneDraft(
+                  typeId: selected.id,
+                  label: selected.label,
+                  color: selected.color,
+                ),
+              ),
+              child: const Text('Skip note'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(
@@ -1067,8 +1174,9 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   }
 
   Future<void> _saveSetup() async {
+    if (_isSaving) return;
     if (_outerBoundary.length < 4) {
-      _showSnack('Outer perimeter is required before saving.',
+      _showSnack('Walk the outer boundary before saving.',
           color: Colors.orange.shade800);
       return;
     }
@@ -1076,7 +1184,12 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     try {
       setState(() => _isSaving = true);
 
-      final outerBoundaryJson = _toGeoJsonPolygon(_outerBoundary);
+      // Keep the stored boundary (and its raw_coordinates / buffer_feet
+      // properties) unless it was walked again in this session.
+      final existingOuter = widget.property.outerBoundary;
+      final outerBoundaryJson = !_outerBoundaryRewalked && existingOuter != null
+          ? Map<String, dynamic>.from(existingOuter)
+          : _toGeoJsonPolygon(_outerBoundary);
       final specialZonesJson = <Map<String, dynamic>>[];
       final exclusionJson = <Map<String, dynamic>>[];
 
@@ -1140,17 +1253,26 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
         fullPayload: updatePayload,
       );
 
-      await widget.onSaved();
+      try {
+        await widget.onSaved();
+      } catch (_) {
+        // Saved already; the property page reloads on its own.
+      }
       if (!mounted) return;
 
       _showSnack(
-        'Boundary setup saved. Import orthomosaic later when ready.',
+        'Boundary saved.',
         color: Colors.green.shade700,
       );
       Navigator.of(context).pop(true);
-    } catch (_) {
-      _showSnack('Could not save boundary setup. Please try again.',
-          color: Colors.red.shade700);
+    } catch (e) {
+      _showSnack(
+        FriendlyError.message(
+          e,
+          fallback: 'Could not save the boundary. Please try again.',
+        ),
+        color: Colors.red.shade700,
+      );
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -1168,46 +1290,58 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       await supabase.updateProperty(widget.property.id, fullPayload);
       return;
     } catch (e) {
-      final msg = e.toString().toLowerCase();
-      final likelySchemaMismatch =
-          msg.contains('column') || msg.contains('does not exist') || msg.contains("could not find");
-
-      if (!likelySchemaMismatch) {
+      // Only retry with fewer fields when the database is missing a column.
+      // Anything else (no permission, no connection) goes to the user.
+      if (!_isMissingColumnError(e)) {
         rethrow;
       }
     }
 
+    // Never overwrite an imported drone map with the walked outline.
+    final canFillMap = widget.property.mapGeojson == null;
     final fallbackPayloads = <Map<String, dynamic>>[
       {
         'outer_boundary': outerBoundaryJson,
         'exclusion_zones': fullPayload['exclusion_zones'],
-        'map_geojson': outerBoundaryJson,
+        if (canFillMap) 'map_geojson': outerBoundaryJson,
       },
       {
         'outer_boundary': outerBoundaryJson,
-        'map_geojson': outerBoundaryJson,
+        if (canFillMap) 'map_geojson': outerBoundaryJson,
       },
-      {
-        'map_geojson': outerBoundaryJson,
-      },
+      if (canFillMap)
+        {
+          'map_geojson': outerBoundaryJson,
+        },
     ];
 
+    Object? lastError;
     for (final payload in fallbackPayloads) {
       try {
         await supabase.updateProperty(widget.property.id, payload);
         if (mounted) {
           _showSnack(
-            'Boundary saved with compatibility mode. Some zone fields may need a DB migration.',
+            'Boundary saved, but some zone details could not be stored yet.',
             color: Colors.orange.shade800,
           );
         }
         return;
-      } catch (_) {
-        continue;
+      } catch (e) {
+        lastError = e;
+        if (!_isMissingColumnError(e)) rethrow;
       }
     }
 
-    throw Exception('Could not save any boundary payload to the backend');
+    throw lastError ??
+        Exception('Could not save the boundary. Please try again.');
+  }
+
+  /// True for PostgREST/Postgres errors about a column that doesn't exist.
+  bool _isMissingColumnError(Object error) {
+    final msg = error.toString();
+    return msg.contains('PGRST204') ||
+        msg.contains('42703') ||
+        msg.contains('Could not find the');
   }
 
   Map<String, dynamic> _toGeoJsonPolygon(
@@ -1258,22 +1392,22 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   String _stepHint() {
     switch (_step) {
       case BoundarySetupStep.outer:
-        return 'Walk the outside edge of the property. Tap Finish Outer when done.';
+        return 'Walk the outside edge of the property. Tap Finish outer when you are back at the start.';
       case BoundarySetupStep.zones:
-        return 'Use Slice Zone for fast splits or Walk Full Zone for custom boundaries.';
+        return 'Slice zone splits the yard with one walked line. Full zone and No-spray zone are walked all the way around.';
     }
   }
 
   String _activeWalkLabel() {
     switch (_activeWalkType) {
       case WalkSegmentType.outer:
-        return 'Finish Outer';
+        return 'Finish outer';
       case WalkSegmentType.fullZone:
-        return 'Finish Full Zone';
+        return 'Finish zone';
       case WalkSegmentType.sliceZone:
-        return 'Finish Slice';
+        return 'Finish slice';
       case WalkSegmentType.exclusion:
-        return 'Finish Exclusion';
+        return 'Finish no-spray';
       case null:
         return 'Finish';
     }
@@ -1454,7 +1588,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
             color: Theme.of(context)
                 .colorScheme
                 .primaryContainer
@@ -1468,11 +1602,13 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
                         fontWeight: FontWeight.w700,
                       ),
                 ),
-                const SizedBox(height: 6),
-                Text(_stepHint()),
+                if (!_isWalking) ...[
+                  const SizedBox(height: 6),
+                  Text(_stepHint()),
+                ],
                 const SizedBox(height: 6),
                 Text(
-                  'Outer: ${_outerBoundary.length >= 4 ? 'Saved' : 'Pending'} G✓✓ Zones: ${_specialZones.length} G✓✓ Exclusions: ${_exclusionZones.length}',
+                  'Outer: ${_outerBoundary.length >= 4 ? 'Done' : 'Not yet'} \u2022 Zones: ${_specialZones.length} \u2022 No-spray: ${_exclusionZones.length}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 if (outerAcres != null)
@@ -1488,7 +1624,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
               mapController: _mapController,
               options: MapOptions(
                 initialCenter: _mapCenter,
-                initialZoom: _mapZoom,
+                initialZoom: _initialZoom,
                 onTap: (_, tappedPoint) {
                   final preview = _slicePreview;
                   if (preview == null) return;
@@ -1631,211 +1767,423 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
             top: false,
             child: Container(
               width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
               decoration: BoxDecoration(
                 color: Theme.of(context).colorScheme.surface,
                 border: Border(
                   top: BorderSide(color: Theme.of(context).dividerColor),
                 ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!_isWalking && _step == BoundarySetupStep.outer)
-                    Column(
-                      children: [
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            onPressed: () => _startWalk(WalkSegmentType.outer),
-                            icon: const Icon(Icons.directions_walk),
-                            label: const Text('Start Outer Walk'),
-                          ),
-                        ),
-                        if (_outerBoundary.length >= 4) ...[
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton.icon(
-                              onPressed: _fixOuterPath,
-                              icon: const Icon(Icons.build_circle_outlined),
-                              label: const Text('Fix Path'),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  if (!_isWalking && _step == BoundarySetupStep.zones)
-                    Column(
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _slicePreview != null
-                                    ? null
-                                    : () =>
-                                        _startWalk(WalkSegmentType.sliceZone),
-                                icon: const Icon(Icons.linear_scale),
-                                label: const Text('Add Slice Zone'),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _slicePreview != null
-                                    ? null
-                                    : () =>
-                                        _startWalk(WalkSegmentType.fullZone),
-                                icon: const Icon(Icons.gesture_outlined),
-                                label: const Text('Add Full Zone'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_slicePreview != null) ...[
-                          const SizedBox(height: 10),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .primaryContainer
-                                  .withValues(alpha: 0.42),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              _selectedSliceSide == null
-                                  ? 'Tap one side of the slice line to select the new zone.'
-                                  : 'Side ${_selectedSliceSide == 0 ? 'A' : 'B'} selected. Save it as a named zone.',
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: FilledButton.icon(
-                                  onPressed: _selectedSliceSide == null
-                                      ? null
-                                      : _saveSelectedSliceZone,
-                                  icon: const Icon(Icons.check_circle_outline),
-                                  label: const Text('Create Zone From Side'),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              OutlinedButton(
-                                onPressed: _clearSlicePreview,
-                                child: const Text('Clear'),
-                              ),
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            onPressed: _isSaving ? null : _saveSetup,
-                            icon: _isSaving
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2),
-                                  )
-                                : const Icon(Icons.save_outlined),
-                            label: Text(_isSaving
-                                ? 'Saving...'
-                                : 'Save Boundary + Zones'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  if (_isWalking)
-                    Column(
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed: _finishWalk,
-                                icon: const Icon(Icons.check),
-                                label: Text(_activeWalkLabel()),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _undoLastPoint,
-                                icon: const Icon(Icons.undo),
-                                label: const Text('Undo Last Point'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        SwitchListTile.adaptive(
-                          value: _manualPointMode,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Manual Point Mode'),
-                          subtitle: const Text('Disable auto-add and tap Add Point Here.'),
-                          onChanged: (value) => setState(() => _manualPointMode = value),
-                        ),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed: _addPointHere,
-                                icon: const Icon(Icons.add_location_alt_outlined),
-                                label: const Text('Add Point Here'),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: (_activeWalkType == WalkSegmentType.sliceZone || _activeTrail.length < 3) ? null : _snapTrailToFirst,
-                                icon: const Icon(Icons.link_outlined),
-                                label: const Text('Snap to First'),
-                              ),
-                            ),
-                          ],
-                        ),
-                        SwitchListTile.adaptive(
-                          value: _showGpsDebug,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Show GPS Debug'),
-                          subtitle: Text('Filtered $_filteredWalkPoints bad points'),
-                          onChanged: (value) => setState(() => _showGpsDebug = value),
-                        ),
-                        if (_pathNotClosedWarning)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Path not closed - bad GPS at end?',
-                              style: TextStyle(color: Colors.orange.shade800, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: TextButton.icon(
-                            onPressed: _cancelWalk,
-                            icon: const Icon(Icons.close),
-                            label: const Text('Cancel'),
-                          ),
-                        ),
-                        Text(
-                          'Walking points: ${_activeTrail.length}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                ],
-              ),
+              child: _isWalking
+                  ? _buildWalkingPanel(context)
+                  : (_step == BoundarySetupStep.outer
+                      ? _buildOuterStepPanel()
+                      : _buildZonesStepPanel(context)),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  static final ButtonStyle _bigFilled = FilledButton.styleFrom(
+    minimumSize: const Size.fromHeight(48),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+  );
+  static final ButtonStyle _bigOutlined = OutlinedButton.styleFrom(
+    minimumSize: const Size.fromHeight(48),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+  );
+
+  Widget _buildOuterStepPanel() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            style: _bigFilled,
+            onPressed: () => _startWalk(WalkSegmentType.outer),
+            icon: const Icon(Icons.directions_walk),
+            label: const Text('Start outer walk'),
+          ),
+        ),
+        if (_outerBoundary.length >= 4) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: _bigOutlined,
+                  onPressed: _fixOuterPath,
+                  icon: const Icon(Icons.build_circle_outlined),
+                  label: const Text('Fix path'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: _bigOutlined,
+                  onPressed: () =>
+                      setState(() => _step = BoundarySetupStep.zones),
+                  icon: const Icon(Icons.arrow_forward),
+                  label: const Text('Back to zones'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _confirmRedoOuter() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Change the outer boundary?'),
+        content: const Text(
+          'Fix path picks up from the boundary you walked. Walk again starts fresh. Your zones are kept either way.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'fix'),
+            child: const Text('Fix path'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'redo'),
+            child: const Text('Walk again'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'fix') {
+      await _fixOuterPath();
+    } else {
+      await _startWalk(WalkSegmentType.outer);
+    }
+  }
+
+  void _deleteSpecialZone(int index) {
+    if (index < 0 || index >= _specialZones.length) return;
+    final removed = _specialZones[index];
+    setState(() => _specialZones.removeAt(index));
+    _showSnack(
+      'Removed "${removed.name}". Tap Save to keep this change.',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () {
+          if (!mounted) return;
+          setState(() {
+            _specialZones.insert(
+              math.min(index, _specialZones.length),
+              removed,
+            );
+          });
+        },
+      ),
+    );
+  }
+
+  void _deleteExclusionZone(int index) {
+    if (index < 0 || index >= _exclusionZones.length) return;
+    final removed = _exclusionZones[index];
+    setState(() => _exclusionZones.removeAt(index));
+    _showSnack(
+      'Removed "${removed.label}". Tap Save to keep this change.',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () {
+          if (!mounted) return;
+          setState(() {
+            _exclusionZones.insert(
+              math.min(index, _exclusionZones.length),
+              removed,
+            );
+          });
+        },
+      ),
+    );
+  }
+
+  Widget _buildZoneChips() {
+    final chips = <Widget>[
+      for (var i = 0; i < _specialZones.length; i++)
+        InputChip(
+          avatar: CircleAvatar(
+            radius: 6,
+            backgroundColor: _specialZones[i].color,
+          ),
+          label: Text(_specialZones[i].name),
+          deleteIcon: const Icon(Icons.close, size: 20),
+          deleteButtonTooltipMessage: 'Remove zone',
+          onDeleted: () => _deleteSpecialZone(i),
+        ),
+      for (var i = 0; i < _exclusionZones.length; i++)
+        InputChip(
+          avatar: CircleAvatar(
+            radius: 6,
+            backgroundColor: _exclusionZones[i].color,
+          ),
+          label: Text(_exclusionZones[i].label),
+          deleteIcon: const Icon(Icons.close, size: 20),
+          deleteButtonTooltipMessage: 'Remove no-spray zone',
+          onDeleted: () => _deleteExclusionZone(i),
+        ),
+    ];
+    if (chips.isEmpty) return const SizedBox.shrink();
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 104),
+      child: SingleChildScrollView(
+        child: Wrap(spacing: 6, runSpacing: 4, children: chips),
+      ),
+    );
+  }
+
+  Widget _buildZonesStepPanel(BuildContext context) {
+    final busy = _slicePreview != null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildZoneChips(),
+        if (_specialZones.isNotEmpty || _exclusionZones.isNotEmpty)
+          const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed:
+                    busy ? null : () => _startWalk(WalkSegmentType.sliceZone),
+                icon: const Icon(Icons.linear_scale),
+                label: const Text('Slice zone'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed:
+                    busy ? null : () => _startWalk(WalkSegmentType.fullZone),
+                icon: const Icon(Icons.gesture_outlined),
+                label: const Text('Full zone'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed:
+                    busy ? null : () => _startWalk(WalkSegmentType.exclusion),
+                icon: const Icon(Icons.block),
+                label: const Text('No-spray zone'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed: busy ? null : _confirmRedoOuter,
+                icon: const Icon(Icons.restart_alt),
+                label: const Text('Redo outer'),
+              ),
+            ),
+          ],
+        ),
+        if (_slicePreview != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Theme.of(context)
+                  .colorScheme
+                  .primaryContainer
+                  .withValues(alpha: 0.42),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              _selectedSliceSide == null
+                  ? 'Tap one side of the slice line to pick the new zone.'
+                  : 'Side ${_selectedSliceSide == 0 ? 'A' : 'B'} picked. Save it as a named zone.',
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  style: _bigFilled,
+                  onPressed: _selectedSliceSide == null
+                      ? null
+                      : _saveSelectedSliceZone,
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text('Make zone'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              SizedBox(
+                height: 48,
+                child: OutlinedButton(
+                  onPressed: _clearSlicePreview,
+                  child: const Text('Clear'),
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            style: _bigFilled,
+            onPressed: _isSaving ? null : _saveSetup,
+            icon: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.save_outlined),
+            label: Text(_isSaving ? 'Saving...' : 'Save boundary and zones'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGpsStatus(BuildContext context) {
+    final accuracy = _currentAccuracy;
+    final Color color;
+    final String text;
+    if (accuracy == null) {
+      color = Theme.of(context).colorScheme.onSurfaceVariant;
+      text = 'GPS: waiting';
+    } else {
+      color = accuracy <= _walkAutoAddAccuracyThresholdMeters
+          ? Colors.green.shade700
+          : (accuracy <= _walkPoorGpsWarningThresholdMeters
+              ? Colors.orange.shade800
+              : Colors.red.shade700);
+      text = 'GPS \u00B1${accuracy.toStringAsFixed(0)} m';
+    }
+    final skipped =
+        _filteredWalkPoints > 0 ? ' \u2022 $_filteredWalkPoints skipped' : '';
+    return Row(
+      children: [
+        Icon(Icons.gps_fixed, size: 18, color: color),
+        const SizedBox(width: 6),
+        Text(
+          text,
+          style: TextStyle(color: color, fontWeight: FontWeight.w700),
+        ),
+        Expanded(
+          child: Text(
+            ' \u2022 ${_activeTrail.length} points$skipped${_manualPointMode ? ' \u2022 Manual' : ''}',
+            style: Theme.of(context).textTheme.bodySmall,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'More walk options',
+          icon: const Icon(Icons.more_vert),
+          onSelected: (value) {
+            if (value == 'manual') {
+              setState(() => _manualPointMode = !_manualPointMode);
+            } else if (value == 'cancel') {
+              _cancelWalk();
+            }
+          },
+          itemBuilder: (context) => [
+            CheckedPopupMenuItem<String>(
+              value: 'manual',
+              checked: _manualPointMode,
+              child: const Text('Manual points only'),
+            ),
+            const PopupMenuItem<String>(
+              value: 'cancel',
+              child: Text('Cancel walk'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWalkingPanel(BuildContext context) {
+    final canSnap = _activeWalkType != WalkSegmentType.sliceZone &&
+        _activeTrail.length >= 3;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildGpsStatus(context),
+        if (_pathNotClosedWarning)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'The end is far from the start. Walk back or tap Snap to start.',
+                style: TextStyle(
+                  color: Colors.orange.shade800,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.icon(
+                style: _bigFilled,
+                onPressed: _finishWalk,
+                icon: const Icon(Icons.check),
+                label: Text(_activeWalkLabel()),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed: _activeTrail.isEmpty ? null : _undoLastPoint,
+                icon: const Icon(Icons.undo),
+                label: const Text('Undo'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed: _addPointHere,
+                icon: const Icon(Icons.add_location_alt_outlined),
+                label: const Text('Add point'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: _bigOutlined,
+                onPressed: canSnap ? _snapTrailToFirst : null,
+                icon: const Icon(Icons.link_outlined),
+                label: const Text('Snap to start'),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

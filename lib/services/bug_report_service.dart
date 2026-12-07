@@ -45,6 +45,19 @@ extension BugCategoryLabel on BugCategory {
 class BugReportService {
   final Logger _logger = Logger();
 
+  /// App version sent with each report. Keep in step with `version:` in
+  /// pubspec.yaml (there is no package_info dependency to read it).
+  static const String appVersion = '1.0.0+1';
+
+  static final RegExp _emailPattern =
+      RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
+
+  /// True for an empty value (email is optional) or a plausible address.
+  static bool isValidOptionalEmail(String? value) {
+    final trimmed = value?.trim() ?? '';
+    return trimmed.isEmpty || _emailPattern.hasMatch(trimmed);
+  }
+
   Future<void> submit({
     required String title,
     required String description,
@@ -54,7 +67,10 @@ class BugReportService {
   }) async {
     final client = Supabase.instance.client;
     final userId = client.auth.currentUser?.id;
-    final email = userEmail ?? client.auth.currentUser?.email;
+    final typedEmail = userEmail?.trim();
+    final email = (typedEmail != null && typedEmail.isNotEmpty)
+        ? typedEmail
+        : client.auth.currentUser?.email;
 
     try {
       await client.from(DbNames.bugReports).insert({
@@ -63,6 +79,7 @@ class BugReportService {
         'category': category.value,
         'title': title.trim(),
         'description': description.trim(),
+        'app_version': appVersion,
         'platform': platformInfo ?? 'unknown',
       });
       _logger.i('Bug report submitted: $title');

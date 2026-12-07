@@ -105,20 +105,23 @@ class DashboardHeroCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: scheme.surface.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                              color: scheme.outline.withValues(alpha: 0.12)),
-                        ),
-                        child: Text(
-                          tierLabel,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: scheme.onSurface.withValues(alpha: 0.82),
-                            fontWeight: FontWeight.w800,
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: scheme.surface.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                                color: scheme.outline.withValues(alpha: 0.12)),
+                          ),
+                          child: Text(
+                            tierLabel,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: scheme.onSurface.withValues(alpha: 0.82),
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
                       ),
@@ -541,6 +544,8 @@ class UpgradeNudgeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
     return Card(
       elevation: 0,
       margin: EdgeInsets.zero,
@@ -553,7 +558,7 @@ class UpgradeNudgeCard extends StatelessWidget {
             end: Alignment.bottomRight,
             colors: [Color(0x334CAF50), Color(0x332196F3), Color(0x22A5D6A7)],
           ),
-          border: Border.all(color: const Color(0x1A1B5E20)),
+          border: Border.all(color: scheme.outline.withValues(alpha: 0.14)),
         ),
         padding: const EdgeInsets.all(18),
         child: Column(
@@ -565,18 +570,18 @@ class UpgradeNudgeCard extends StatelessWidget {
                   width: 42,
                   height: 42,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.65),
+                    color: scheme.surface.withValues(alpha: 0.65),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.workspace_premium_outlined,
-                    color: Color(0xFF4CAF50),
+                    color: scheme.primary,
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    'Upgrade Opportunity',
+                    'More room to grow',
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w800,
                         ),
@@ -589,7 +594,8 @@ class UpgradeNudgeCard extends StatelessWidget {
             const SizedBox(height: 14),
             FilledButton(
               onPressed: onSeePlans,
-              child: const Text('See Plans'),
+              style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
+              child: const Text('See plans'),
             ),
           ],
         ),
@@ -616,6 +622,8 @@ class DashboardEmptyStateCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
     return Card(
       elevation: 0,
       margin: EdgeInsets.zero,
@@ -629,10 +637,10 @@ class DashboardEmptyStateCard extends StatelessWidget {
               width: 48,
               height: 48,
               decoration: BoxDecoration(
-                color: const Color(0x144CAF50),
+                color: scheme.primary.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: Icon(icon, size: 26, color: const Color(0xFF4CAF50)),
+              child: Icon(icon, size: 26, color: scheme.primary),
             ),
             const SizedBox(height: 14),
             Text(
@@ -653,6 +661,7 @@ class DashboardEmptyStateCard extends StatelessWidget {
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: onAction,
+                style: FilledButton.styleFrom(minimumSize: const Size(64, 48)),
                 icon: const Icon(Icons.arrow_forward),
                 label: Text(actionLabel!),
               ),

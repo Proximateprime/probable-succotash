@@ -13,6 +13,7 @@ import '../models/user_model.dart';
 import '../models/exclusion_zone_model.dart';
 import '../services/recommended_path_service.dart';
 import '../services/supabase_service.dart';
+import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
 import '../widgets/app_ui.dart';
 import 'tracking_screen.dart';
@@ -33,15 +34,18 @@ class PropertyDetailScreen extends StatefulWidget {
 }
 
 class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
-  static const String _satelliteUrlTemplate =
-      'https://mt.google.com/vt/lyrs=s&x={x}&y={y}&z={z}';
+  static const String _satelliteUrlTemplate = kUsgsImageryUrlTemplate;
   late Property _property;
   List<TrackingSession> _sessions = [];
   List<UserProfile> _availableWorkers = [];
   UserProfile? _currentUser;
   MapLimitCheckResult? _mapLimit;
   bool _isLoading = false;
+  bool _hasLoadedOnce = false;
+  bool _isStarting = false;
+  bool _isDeleting = false;
   bool _isAssigning = false;
+  LatLng? _deviceLocation;
   bool _isGeneratingRecommendedPath = false;
   double _currentSwathWidthFeet = RecommendedPathService.defaultSwathWidthFeet;
   List<Polygon> _exclusionPolygons = [];
@@ -49,6 +53,12 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
   List<Polyline> _outerBoundaryDashed = [];
   List<Polyline> _recommendedPathDashed = [];
   LatLngBounds? _mapBounds;
+
+  /// Geodesic area of the property outline, in acres.
+  double? _totalAcres;
+
+  /// [_totalAcres] minus the exclusion zones: what actually gets sprayed.
+  double? _sprayableAcres;
   static const List<String> _treatmentTypeOptions = [
     'Preemergent',
     'Postemergent',
@@ -81,9 +91,30 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     super.initState();
     _loadInteractionPrefs();
     _property = widget.property;
+    _prepareMapLayers();
     _hydrateTreatmentFormFromProperty();
     _loadData();
+    _loadDeviceLocation();
   }
+
+  /// Only the owner can change or delete a property. Workers and other team
+  /// members can view it and start tracking.
+  bool get _canEdit {
+    final uid = SupabaseService().currentUserId;
+    return uid != null && uid == _property.ownerId;
+  }
+
+  bool get _isCorporateAdmin =>
+      (_currentUser?.role ?? '').toLowerCase() == 'corporate_admin';
+
+  Future<void> _loadDeviceLocation() async {
+    final here = await lastKnownDeviceLocation();
+    if (!mounted || here == null) return;
+    setState(() => _deviceLocation = here);
+  }
+
+  String _errorText(Object error, String fallback) =>
+      FriendlyError.message(error, fallback: fallback);
 
   @override
   void dispose() {
@@ -136,6 +167,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       if (!mounted) return;
 
       setState(() {
+        _hasLoadedOnce = true;
         _currentUser = profile;
         _mapLimit = limit;
         _property = updatedProperty ?? _property;
@@ -148,7 +180,10 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
         _prefillAcresCoveredFromSession();
       });
     } catch (e) {
-      if (mounted) _showSnackBar(AppSnackBar.error('Failed to load property data.'));
+      if (mounted) {
+        _showSnackBar(AppSnackBar.error(_errorText(
+            e, 'Could not load this property. Check your connection and try again.')));
+      }
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -259,6 +294,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
 
     final nextDue = _lastApplicationDate.add(Duration(days: _frequencyDays));
 
+    if (_isSavingTreatment) return;
     try {
       setState(() => _isSavingTreatment = true);
 
@@ -278,20 +314,9 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
           .read<SupabaseService>()
           .updateProperty(_property.id, payload);
 
+      if (!mounted) return;
       setState(() {
-        _property = Property(
-          id: _property.id,
-          name: _property.name,
-          address: _property.address,
-          notes: _property.notes,
-          ownerId: _property.ownerId,
-          assignedTo: _property.assignedTo,
-          mapGeojson: _property.mapGeojson,
-          orthomosaicUrl: _property.orthomosaicUrl,
-          exclusionZones: _property.exclusionZones,
-          specialZones: _property.specialZones,
-          outerBoundary: _property.outerBoundary,
-          recommendedPath: _property.recommendedPath,
+        _property = _property.copyWith(
           treatmentType: resolvedTreatmentType,
           lastApplication: _lastApplicationDate,
           frequencyDays: _frequencyDays,
@@ -300,13 +325,13 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
           applicationRateUnit: _amountUnit,
           chemicalCostPerUnit: chemicalCost,
           defaultTankCapacityGallons: tankCapacity,
-          createdAt: _property.createdAt,
         );
       });
 
       _showSnackBar(AppSnackBar.success('Treatment schedule saved.'));
-    } catch (_) {
-      _showSnackBar(AppSnackBar.error('Could not save treatment schedule.'));
+    } catch (e) {
+      _showSnackBar(AppSnackBar.error(
+          _errorText(e, 'Could not save the treatment schedule.')));
     } finally {
       if (mounted) {
         setState(() => _isSavingTreatment = false);
@@ -340,7 +365,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Set a schedule now — the countdown starts after your first completed job on this property.',
+                      'Set a schedule now. The countdown starts after your first completed job on this property.',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: Colors.amber.shade800,
                           ),
@@ -505,7 +530,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                       firstDate: DateTime(2000),
                       lastDate: DateTime(2100),
                     );
-                    if (picked == null) return;
+                    if (picked == null || !mounted) return;
                     setState(() => _lastApplicationDate = picked);
                   },
                   icon: const Icon(Icons.event_outlined),
@@ -538,16 +563,24 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: AppPrimaryButton(
-              label: _isSavingTreatment ? 'Saving...' : 'Save Treatment Schedule',
-              icon: Icons.save_outlined,
-              onPressed: _isSavingTreatment ? null : _saveTreatmentSchedule,
-              isLoading: _isSavingTreatment,
-              isDense: false,
+          if (_canEdit)
+            SizedBox(
+              width: double.infinity,
+              child: AppPrimaryButton(
+                label: _isSavingTreatment
+                    ? 'Saving...'
+                    : 'Save Treatment Schedule',
+                icon: Icons.save_outlined,
+                onPressed: _isSavingTreatment ? null : _saveTreatmentSchedule,
+                isLoading: _isSavingTreatment,
+                isDense: false,
+              ),
+            )
+          else
+            Text(
+              'Only the property owner can change the schedule.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-          ),
         ],
       ),
     );
@@ -557,6 +590,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     try {
       final supabase = context.read<SupabaseService>();
       final sessions = await supabase.fetchPropertySessions(_property.id);
+      if (!mounted) return;
       setState(() {
         _sessions = sessions;
       });
@@ -576,16 +610,53 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     _mapBounds = _buildBounds(previewPoints);
     _exclusionPolygons = _buildExclusionPolygons(_property.exclusionZones);
     _exclusionNotePins = _buildExclusionNotePins(_property.exclusionZones);
-    _outerBoundaryDashed =
-        _buildDashedBoundary(_extractPolygonVertices(_property.outerBoundary));
+    _outerBoundaryDashed = _buildDashedBoundary(outerPoints);
     _recommendedPathDashed =
         _buildRecommendedPathPreview(_property.recommendedPath);
+    _computeAcreage();
+  }
+
+  /// Real polygon area (not the bounding box). Uses the outer boundary when
+  /// set, otherwise the imported map's polygons. Exclusion zones are taken
+  /// away for the sprayable figure.
+  void _computeAcreage() {
+    var polygons = GeoPolygonMath.polygonsFromGeoJson(_property.outerBoundary);
+    if (polygons.isEmpty) {
+      polygons = GeoPolygonMath.polygonsFromGeoJson(_property.mapGeojson);
+    }
+    if (polygons.isEmpty) {
+      _totalAcres = null;
+      _sprayableAcres = null;
+      return;
+    }
+
+    final totalSqM = GeoPolygonMath.polygonsAreaSqMeters(polygons);
+    if (totalSqM <= 0) {
+      _totalAcres = null;
+      _sprayableAcres = null;
+      return;
+    }
+
+    var excludedSqM = 0.0;
+    for (final zone in _property.exclusionZones ?? const <Map<String, dynamic>>[]) {
+      final polygon = _extractExclusionPolygonGeoJson(zone);
+      if (polygon == null) continue;
+      excludedSqM += GeoPolygonMath.polygonsAreaSqMeters(
+        GeoPolygonMath.polygonsFromGeoJson(polygon),
+      );
+    }
+
+    final sprayableSqM =
+        (totalSqM - excludedSqM).clamp(0.0, totalSqM).toDouble();
+    _totalAcres = totalSqM / GeoPolygonMath.sqMetersPerAcre;
+    _sprayableAcres = sprayableSqM / GeoPolygonMath.sqMetersPerAcre;
   }
 
   Future<void> _openBoundarySetupWizard() async {
-    if (!mounted) return;
+    if (!mounted || !_canEdit) return;
 
-    await Navigator.push(
+    // The chooser refreshes this page through onSaved after a save.
+    await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => WalkBoundarySetupScreen(
@@ -594,14 +665,12 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
         ),
       ),
     );
-
-    if (!mounted) return;
-    await _loadData();
   }
 
   Future<void> _startTracking() async {
+    if (_isStarting) return;
     try {
-      setState(() => _isLoading = true);
+      setState(() => _isStarting = true);
       final supabase = context.read<SupabaseService>();
       if (supabase.currentUserId == null) return;
 
@@ -641,10 +710,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       }
     } catch (e) {
       _showSnackBar(
-        AppSnackBar.error('Could not start tracking for this property.'),
+        AppSnackBar.error(
+            _errorText(e, 'Could not start tracking for this property.')),
       );
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _isStarting = false);
     }
   }
 
@@ -907,13 +977,14 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     );
   }
   Future<void> _openWebODMBuilder() async {
-    if (_currentUser == null) return;
+    if (_currentUser == null || !_canEdit) return;
 
     final hasExistingMap = _property.hasMapData();
 
     if (!hasExistingMap) {
       final supabase = context.read<SupabaseService>();
       final limit = await supabase.checkCurrentUserMapLimit();
+      if (!mounted) return;
       if (!limit.allowed) {
         await _showMapLimitUpgradeDialog(limit);
         return;
@@ -939,58 +1010,61 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
   }
 
   Future<void> _openExclusionZoneDrawer() async {
-    if (!_property.hasMapData()) {
+    if (!_canEdit) return;
+    if (!_property.hasDrawableArea()) {
       _showSnackBar(
-        AppSnackBar.warning('Import a map first to draw exclusion zones.'),
+        AppSnackBar.warning(
+            'Set an outer boundary or import a map first, then draw exclusion zones.'),
       );
       return;
     }
 
-    if (mounted) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ExclusionZoneDrawScreen(
-            property: _property,
-            onZonesSaved: (zones) {
-              _saveExclusionZones(zones);
-            },
-          ),
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ExclusionZoneDrawScreen(
+          property: _property,
+          onZonesSaved: _saveExclusionZones,
         ),
-      ).then((_) => _loadData());
-    }
+      ),
+    );
+    if (!mounted || saved != true) return;
+    await _loadData();
   }
 
   Future<void> _openOuterBoundaryDrawer() async {
-    if (!_property.hasMapData()) {
+    if (!_canEdit) return;
+    if (!_property.hasDrawableArea()) {
       _showSnackBar(
-        AppSnackBar.warning('Import a map first to set an outer boundary.'),
+        AppSnackBar.warning(
+            'Use Quick setup to walk or draw the boundary first.'),
       );
       return;
     }
 
-    if (mounted) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => OuterBoundaryDrawScreen(
-            property: _property,
-            onBoundarySaved: _saveOuterBoundary,
-          ),
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OuterBoundaryDrawScreen(
+          property: _property,
+          onBoundarySaved: _saveOuterBoundary,
         ),
-      ).then((_) => _loadData());
-    }
+      ),
+    );
+    if (!mounted || saved != true) return;
+    await _loadData();
   }
 
   Future<void> _confirmDeleteProperty() async {
+    if (!_canEdit || _isDeleting) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete Property'),
+        title: const Text('Delete property?'),
         content: Text(
           'Permanently delete "${_property.name}"? '
-          'All associated tracking sessions will remain in the database '
-          'but will no longer be linked to a property. This cannot be undone.',
+          'Past tracking sessions stay in your history but will no longer be '
+          'linked to a property. This cannot be undone.',
         ),
         actions: [
           TextButton(
@@ -1008,400 +1082,488 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
 
     if (confirmed != true || !mounted) return;
 
+    setState(() => _isDeleting = true);
     try {
-      await SupabaseService().deleteProperty(_property.id);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Property deleted'),
-            backgroundColor: Colors.green,
-          ),
-        );
-        Navigator.pop(context, true);
-      }
+      await context.read<SupabaseService>().deleteProperty(_property.id);
+      if (!mounted) return;
+      _showSnackBar(AppSnackBar.success('Property deleted.'));
+      Navigator.pop(context, true);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to delete property: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      _showSnackBar(AppSnackBar.error(
+          _errorText(e, 'Could not delete this property. Please try again.')));
+    } finally {
+      if (mounted) setState(() => _isDeleting = false);
     }
   }
 
   Future<void> _showEditPropertyDialog() async {
+    if (!_canEdit) return;
     final nameController = TextEditingController(text: _property.name);
     final addressController =
         TextEditingController(text: _property.address ?? '');
     final notesController = TextEditingController(text: _property.notes ?? '');
+    var saving = false;
+    String? errorText;
 
     await showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit Property'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameController,
-                decoration: const InputDecoration(labelText: 'Name'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: addressController,
-                decoration: const InputDecoration(labelText: 'Address'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: notesController,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Notes'),
-              ),
-            ],
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Edit property'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameController,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Name'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: addressController,
+                  decoration: const InputDecoration(labelText: 'Address'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesController,
+                  maxLines: 3,
+                  decoration: const InputDecoration(labelText: 'Notes'),
+                ),
+                if (errorText != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    errorText!,
+                    style: TextStyle(
+                      color: Theme.of(dialogContext).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final trimmedName = nameController.text.trim();
+                      if (trimmedName.isEmpty) {
+                        setDialogState(
+                            () => errorText = 'Enter a name for the property.');
+                        return;
+                      }
+                      final address = addressController.text.trim();
+                      final notes = notesController.text.trim();
+
+                      setDialogState(() {
+                        saving = true;
+                        errorText = null;
+                      });
+                      try {
+                        await context.read<SupabaseService>().updateProperty(
+                          _property.id,
+                          {
+                            'name': trimmedName,
+                            'address': address,
+                            'notes': notes.isEmpty ? null : notes,
+                          },
+                        );
+
+                        if (!mounted) return;
+                        setState(() {
+                          _property = _property.copyWith(
+                            name: trimmedName,
+                            address: address,
+                            notes: notes.isEmpty ? null : notes,
+                          );
+                        });
+                        if (dialogContext.mounted) {
+                          Navigator.pop(dialogContext);
+                        }
+                        _showSnackBar(AppSnackBar.success('Property updated.'));
+                      } catch (e) {
+                        if (!dialogContext.mounted) return;
+                        setDialogState(() {
+                          saving = false;
+                          errorText = _errorText(
+                              e, 'Could not update this property.');
+                        });
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Save'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final trimmedName = nameController.text.trim();
-              if (trimmedName.isEmpty) return;
-
-              try {
-                final supabase = context.read<SupabaseService>();
-                await supabase.updateProperty(
-                  _property.id,
-                  {
-                    'name': trimmedName,
-                    'address': addressController.text.trim(),
-                    'notes': notesController.text.trim().isEmpty
-                        ? null
-                        : notesController.text.trim(),
-                  },
-                );
-
-                if (!mounted) return;
-                Navigator.pop(context);
-                _loadData();
-              } catch (e) {
-                if (!mounted) return;
-                _showSnackBar(
-                  AppSnackBar.error('Could not update this property.'),
-                );
-              }
-            },
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
 
-    nameController.dispose();
-    addressController.dispose();
-    notesController.dispose();
+    // The controllers are left for the garbage collector: disposing them here
+    // would run while the dialog is still animating closed.
   }
 
   Future<void> _showAssignWorkersSheet() async {
-    if (_availableWorkers.isEmpty) {
-      _showSnackBar(
-        AppSnackBar.info('No workers are available to assign right now.'),
-      );
-      return;
-    }
+    if (!_canEdit) return;
 
-    await showModalBottomSheet(
+    final selectedWorkerIds = List<String>.from(_property.assignedTo);
+    final knownWorkers = List<UserProfile>.from(_availableWorkers);
+    final emailController = TextEditingController();
+    String? workerToAdd;
+    String? sheetMessage;
+    var sheetMessageIsError = false;
+    var saving = false;
+    var lookingUp = false;
+
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) {
-        final selectedWorkerIds = List<String>.from(_property.assignedTo);
-        String? workerToAdd;
-
+      builder: (sheetContext) {
         return StatefulBuilder(
-          builder: (context, setModalState) {
-            final availableToAdd = _availableWorkers
+          builder: (sheetContext, setModalState) {
+            final availableToAdd = knownWorkers
                 .where((w) => !selectedWorkerIds.contains(w.id))
                 .toList();
+            if (workerToAdd != null &&
+                !availableToAdd.any((w) => w.id == workerToAdd)) {
+              workerToAdd = null;
+            }
+
+            Future<void> addByEmail() async {
+              final email = emailController.text.trim().toLowerCase();
+              if (email.isEmpty || !email.contains('@')) {
+                setModalState(() {
+                  sheetMessage = 'Enter the email address the worker signed up with.';
+                  sheetMessageIsError = true;
+                });
+                return;
+              }
+              setModalState(() {
+                lookingUp = true;
+                sheetMessage = null;
+              });
+              try {
+                final worker = await context
+                    .read<SupabaseService>()
+                    .findWorkerByEmail(email);
+                if (!sheetContext.mounted) return;
+                setModalState(() {
+                  lookingUp = false;
+                  if (worker == null) {
+                    sheetMessage =
+                        'No CoverTrack worker account uses that email yet. Ask them to sign up first.';
+                    sheetMessageIsError = true;
+                    return;
+                  }
+                  if (!knownWorkers.any((w) => w.id == worker.id)) {
+                    knownWorkers.add(worker);
+                  }
+                  if (!selectedWorkerIds.contains(worker.id)) {
+                    selectedWorkerIds.add(worker.id);
+                  }
+                  emailController.clear();
+                  sheetMessage =
+                      'Added ${worker.email}. Tap Save to confirm.';
+                  sheetMessageIsError = false;
+                });
+              } catch (e) {
+                if (!sheetContext.mounted) return;
+                setModalState(() {
+                  lookingUp = false;
+                  sheetMessage = _errorText(
+                      e, 'Could not look up that email. Please try again.');
+                  sheetMessageIsError = true;
+                });
+              }
+            }
+
+            final scheme = Theme.of(sheetContext).colorScheme;
 
             return Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Assign to Worker',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: workerToAdd,
-                    decoration: const InputDecoration(
-                      labelText: 'Select worker',
+              padding: EdgeInsets.fromLTRB(
+                16,
+                8,
+                16,
+                24 + MediaQuery.of(sheetContext).viewInsets.bottom,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Assign to worker',
+                      style: Theme.of(sheetContext).textTheme.titleLarge,
                     ),
-                    items: availableToAdd
-                        .map(
-                          (worker) => DropdownMenuItem<String>(
-                            value: worker.id,
-                            child: Text(worker.email),
+                    const SizedBox(height: 12),
+                    if (availableToAdd.isNotEmpty) ...[
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('worker_pick_${availableToAdd.length}'),
+                        initialValue: workerToAdd,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Pick from your team',
+                        ),
+                        items: availableToAdd
+                            .map(
+                              (worker) => DropdownMenuItem<String>(
+                                value: worker.id,
+                                child: Text(
+                                  worker.email,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: saving
+                            ? null
+                            : (value) {
+                                setModalState(() => workerToAdd = value);
+                              },
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(48),
                           ),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      setModalState(() {
-                        workerToAdd = value;
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: workerToAdd == null
+                          onPressed: (workerToAdd == null || saving)
+                              ? null
+                              : () {
+                                  setModalState(() {
+                                    selectedWorkerIds.add(workerToAdd!);
+                                    workerToAdd = null;
+                                  });
+                                },
+                          icon: const Icon(Icons.person_add_alt_1_outlined),
+                          label: const Text('Add worker'),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    Text(
+                      'Add by email',
+                      style: Theme.of(sheetContext).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: emailController,
+                            enabled: !saving && !lookingUp,
+                            keyboardType: TextInputType.emailAddress,
+                            autocorrect: false,
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) => addByEmail(),
+                            decoration: const InputDecoration(
+                              hintText: 'worker@example.com',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton(
+                            onPressed:
+                                (saving || lookingUp) ? null : addByEmail,
+                            child: lookingUp
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  )
+                                : const Text('Add'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (sheetMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        sheetMessage!,
+                        style: TextStyle(
+                          color: sheetMessageIsError
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Text(
+                      'Assigned',
+                      style: Theme.of(sheetContext).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 6),
+                    if (selectedWorkerIds.isEmpty)
+                      const Text('No workers assigned yet.')
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: selectedWorkerIds.map((workerId) {
+                          UserProfile? worker;
+                          for (final w in knownWorkers) {
+                            if (w.id == workerId) {
+                              worker = w;
+                              break;
+                            }
+                          }
+
+                          return InputChip(
+                            label: Text(worker?.email ?? 'Worker'),
+                            onDeleted: saving
+                                ? null
+                                : () {
+                                    setModalState(() {
+                                      selectedWorkerIds.remove(workerId);
+                                    });
+                                  },
+                          );
+                        }).toList(),
+                      ),
+                    const SizedBox(height: 16),
+                    AppPrimaryButton(
+                      label: saving ? 'Saving...' : 'Save assignments',
+                      isLoading: saving,
+                      onPressed: (saving || lookingUp)
                           ? null
-                          : () {
+                          : () async {
                               setModalState(() {
-                                selectedWorkerIds.add(workerToAdd!);
-                                workerToAdd = null;
+                                saving = true;
+                                sheetMessage = null;
+                              });
+                              final error = await _saveAssignments(
+                                  List<String>.from(selectedWorkerIds));
+                              if (!sheetContext.mounted) return;
+                              if (error == null) {
+                                Navigator.pop(sheetContext);
+                                return;
+                              }
+                              setModalState(() {
+                                saving = false;
+                                sheetMessage = error;
+                                sheetMessageIsError = true;
                               });
                             },
-                      icon: const Icon(Icons.person_add_alt_1_outlined),
-                      label: const Text('Add Worker'),
+                      isDense: false,
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  if (selectedWorkerIds.isEmpty)
-                    const Text('No workers assigned yet.')
-                  else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: selectedWorkerIds.map((workerId) {
-                        final worker = _availableWorkers
-                            .where((w) => w.id == workerId)
-                            .cast<UserProfile?>()
-                            .firstWhere((_) => true, orElse: () => null);
-
-                        return InputChip(
-                          label: Text(worker?.email ?? workerId),
-                          onDeleted: () {
-                            setModalState(() {
-                              selectedWorkerIds.remove(workerId);
-                            });
-                          },
-                        );
-                      }).toList(),
-                    ),
-                  const SizedBox(height: 16),
-                  AppPrimaryButton(
-                    label: _isAssigning ? 'Saving...' : 'Save Assignments',
-                    isLoading: _isAssigning,
-                    onPressed: _isAssigning
-                        ? null
-                        : () async {
-                            await _saveAssignments(selectedWorkerIds);
-                            if (mounted) Navigator.pop(context);
-                          },
-                    isDense: false,
-                  ),
-                ],
+                  ],
+                ),
               ),
             );
           },
         );
       },
     );
+
+    // emailController is left for the garbage collector for the same reason
+    // as in the edit dialog: the sheet may still be animating closed.
   }
 
+  /// Called by the zone drawer. Errors are rethrown so the drawer can stay
+  /// open and show the message; local state only changes after a good save.
   Future<void> _saveExclusionZones(List<ExclusionZone> zones) async {
-    try {
-      final supabase = context.read<SupabaseService>();
-      final geoJsonZones = zones
-          .map((zone) => zone.toStorageMap(zoneType: 'exclusion_zone'))
-          .toList();
+    final supabase = context.read<SupabaseService>();
+    final geoJsonZones = zones.map((zone) => zone.toStorageMap()).toList();
 
-      await supabase.updateExclusionZones(
-        propertyId: _property.id,
-        zones: geoJsonZones,
-      );
+    await supabase.updateExclusionZones(
+      propertyId: _property.id,
+      zones: geoJsonZones,
+    );
 
-      // Update local property object
-      setState(() {
-        _property = Property(
-          id: _property.id,
-          name: _property.name,
-          address: _property.address,
-          notes: _property.notes,
-          ownerId: _property.ownerId,
-          assignedTo: _property.assignedTo,
-          mapGeojson: _property.mapGeojson,
-          orthomosaicUrl: _property.orthomosaicUrl,
-          exclusionZones: geoJsonZones,
-          specialZones: _property.specialZones,
-          outerBoundary: _property.outerBoundary,
-          recommendedPath: _property.recommendedPath,
-          treatmentType: _property.treatmentType,
-          lastApplication: _property.lastApplication,
-          frequencyDays: _property.frequencyDays,
-          nextDue: _property.nextDue,
-          applicationRatePerAcre: _property.applicationRatePerAcre,
-          applicationRateUnit: _property.applicationRateUnit,
-          chemicalCostPerUnit: _property.chemicalCostPerUnit,
-          defaultTankCapacityGallons: _property.defaultTankCapacityGallons,
-          createdAt: _property.createdAt,
-        );
-        _prepareMapLayers();
-      });
-
-      if (mounted) {
-        _showSnackBar(
-          AppSnackBar.success(
-            '${zones.length} exclusion zone${zones.length != 1 ? 's' : ''} saved.',
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        _showSnackBar(AppSnackBar.error('Could not save exclusion zones.'));
-      }
-    }
+    if (!mounted) return;
+    setState(() {
+      _property = _property.copyWith(exclusionZones: geoJsonZones);
+      _prepareMapLayers();
+    });
   }
 
-  Future<void> _saveOuterBoundary(List<LatLng>? boundaryPoints) async {
-    try {
-      final supabase = context.read<SupabaseService>();
-      final geoJsonBoundary =
-          (boundaryPoints == null || boundaryPoints.length < 3)
-              ? null
-              : {
-                  'type': 'Polygon',
-                  'coordinates': [
-                    boundaryPoints
-                        .map((p) => [p.longitude, p.latitude])
-                        .toList(growable: false),
-                  ],
-                };
+  /// Called by the boundary drawer. Errors are rethrown so the drawer can
+  /// stay open and show the message.
+  Future<void> _saveOuterBoundary(
+    List<LatLng>? boundaryPoints, {
+    List<LatLng>? rawCorners,
+    double? bufferFeet,
+  }) async {
+    final supabase = context.read<SupabaseService>();
+    final geoJsonBoundary =
+        (boundaryPoints == null || boundaryPoints.length < 3)
+            ? null
+            : buildOuterBoundaryGeoJson(
+                boundaryPoints,
+                rawCorners: rawCorners,
+                bufferFeet: bufferFeet,
+              );
 
-      await supabase.updateOuterBoundary(
-        propertyId: _property.id,
-        outerBoundary: geoJsonBoundary,
-      );
+    await supabase.updateOuterBoundary(
+      propertyId: _property.id,
+      outerBoundary: geoJsonBoundary,
+    );
 
-      setState(() {
-        _property = Property(
-          id: _property.id,
-          name: _property.name,
-          address: _property.address,
-          notes: _property.notes,
-          ownerId: _property.ownerId,
-          assignedTo: _property.assignedTo,
-          mapGeojson: _property.mapGeojson,
-          orthomosaicUrl: _property.orthomosaicUrl,
-          exclusionZones: _property.exclusionZones,
-          specialZones: _property.specialZones,
-          outerBoundary: geoJsonBoundary,
-          boundaryMode: _property.boundaryMode,
-          outerBoundaryBufferFeet: _property.outerBoundaryBufferFeet,
-          recommendedPath: _property.recommendedPath,
-          treatmentType: _property.treatmentType,
-          lastApplication: _property.lastApplication,
-          frequencyDays: _property.frequencyDays,
-          nextDue: _property.nextDue,
-          applicationRatePerAcre: _property.applicationRatePerAcre,
-          applicationRateUnit: _property.applicationRateUnit,
-          chemicalCostPerUnit: _property.chemicalCostPerUnit,
-          defaultTankCapacityGallons: _property.defaultTankCapacityGallons,
-          createdAt: _property.createdAt,
-        );
-        _prepareMapLayers();
-      });
+    if (!mounted) return;
+    setState(() {
+      _property = _property.copyWith(outerBoundary: geoJsonBoundary);
+      _prepareMapLayers();
+    });
 
-      if (mounted) {
-        _showSnackBar(
-          AppSnackBar.success(
-            geoJsonBoundary == null
-                ? 'Outer boundary cleared.'
-                : 'Outer boundary saved.',
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        _showSnackBar(AppSnackBar.error('Could not save the outer boundary.'));
-      }
-    }
+    _showSnackBar(
+      AppSnackBar.success(
+        geoJsonBoundary == null
+            ? 'Outer boundary cleared.'
+            : 'Outer boundary saved.',
+      ),
+    );
   }
 
-  Future<void> _saveAssignments(List<String> assignedTo) async {
+  /// Returns null on success, or a friendly error message.
+  Future<String?> _saveAssignments(List<String> assignedTo) async {
+    if (_isAssigning) return 'Still saving. Please wait a moment.';
+    setState(() => _isAssigning = true);
     try {
-      setState(() => _isAssigning = true);
       final supabase = context.read<SupabaseService>();
-
       await supabase.updatePropertyAssignments(
         propertyId: _property.id,
         assignedTo: assignedTo,
       );
 
+      if (!mounted) return null;
       setState(() {
-        _property = Property(
-          id: _property.id,
-          name: _property.name,
-          address: _property.address,
-          notes: _property.notes,
-          ownerId: _property.ownerId,
-          assignedTo: assignedTo,
-          mapGeojson: _property.mapGeojson,
-          orthomosaicUrl: _property.orthomosaicUrl,
-          exclusionZones: _property.exclusionZones,
-          specialZones: _property.specialZones,
-          outerBoundary: _property.outerBoundary,
-          recommendedPath: _property.recommendedPath,
-          treatmentType: _property.treatmentType,
-          lastApplication: _property.lastApplication,
-          frequencyDays: _property.frequencyDays,
-          nextDue: _property.nextDue,
-          applicationRatePerAcre: _property.applicationRatePerAcre,
-          applicationRateUnit: _property.applicationRateUnit,
-          chemicalCostPerUnit: _property.chemicalCostPerUnit,
-          defaultTankCapacityGallons: _property.defaultTankCapacityGallons,
-          createdAt: _property.createdAt,
-        );
+        _property = _property.copyWith(assignedTo: assignedTo);
       });
-
-      if (mounted) {
-        _showSnackBar(
-          AppSnackBar.success(
-            'Assignments saved for ${assignedTo.length} worker${assignedTo.length == 1 ? '' : 's'}.',
-          ),
-        );
-      }
+      _showSnackBar(
+        AppSnackBar.success(
+          'Assignments saved for ${assignedTo.length} worker${assignedTo.length == 1 ? '' : 's'}.',
+        ),
+      );
+      return null;
     } catch (e) {
-      if (mounted) {
-        _showSnackBar(AppSnackBar.error('Could not save worker assignments.'));
-      }
+      return _errorText(e, 'Could not save worker assignments.');
     } finally {
       if (mounted) setState(() => _isAssigning = false);
     }
   }
 
-  bool get _canManageRecommendedPath {
-    if (_currentUser == null || !_property.hasMapData()) return false;
-
-    final role = (_currentUser!.role).toLowerCase();
-    if (role == 'corporate_admin') return true;
-    if (role == 'worker') return false;
-    return _property.ownerId == _currentUser!.id;
-  }
+  bool get _canManageRecommendedPath =>
+      _canEdit && _property.hasDrawableArea();
 
   bool get _hasRecommendedPath => _recommendedPathDashed.isNotEmpty;
 
   Future<void> _generateRecommendedPath() async {
+    if (_isGeneratingRecommendedPath) return;
     final boundary = _effectiveBoundaryGeoJson();
     if (boundary == null) {
       if (!mounted) return;
@@ -1413,8 +1575,8 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       return;
     }
 
+    setState(() => _isGeneratingRecommendedPath = true);
     try {
-      setState(() => _isGeneratingRecommendedPath = true);
       final service = RecommendedPathService();
       final result = service.generate(
         boundaryGeoJson: boundary,
@@ -1430,42 +1592,23 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
 
       if (!mounted) return;
       setState(() {
-        _property = Property(
-          id: _property.id,
-          name: _property.name,
-          address: _property.address,
-          notes: _property.notes,
-          ownerId: _property.ownerId,
-          assignedTo: _property.assignedTo,
-          mapGeojson: _property.mapGeojson,
-          orthomosaicUrl: _property.orthomosaicUrl,
-          exclusionZones: _property.exclusionZones,
-          specialZones: _property.specialZones,
-          outerBoundary: _property.outerBoundary,
-          recommendedPath: result.geoJson,
-          treatmentType: _property.treatmentType,
-          lastApplication: _property.lastApplication,
-          frequencyDays: _property.frequencyDays,
-          nextDue: _property.nextDue,
-          applicationRatePerAcre: _property.applicationRatePerAcre,
-          applicationRateUnit: _property.applicationRateUnit,
-          chemicalCostPerUnit: _property.chemicalCostPerUnit,
-          defaultTankCapacityGallons: _property.defaultTankCapacityGallons,
-          createdAt: _property.createdAt,
-        );
+        _property = _property.copyWith(recommendedPath: result.geoJson);
         _prepareMapLayers();
       });
 
       _showSnackBar(
         result.usedFallback
-            ? AppSnackBar.warning(
-                'Recommended path generated with fallback mode.')
-            : AppSnackBar.success('Recommended path generated.'),
+            ? AppSnackBar.info(
+                'Path ready. It uses simple back-and-forth rows for this shape.')
+            : AppSnackBar.success('Recommended path ready.'),
       );
+    } on RecommendedPathException catch (e) {
+      if (!mounted) return;
+      _showSnackBar(AppSnackBar.error(e.message));
     } catch (e) {
       if (!mounted) return;
-      _showSnackBar(
-          AppSnackBar.error('Path generation failed. Please try again.'));
+      _showSnackBar(AppSnackBar.error(
+          _errorText(e, 'Could not make a path. Please try again.')));
     } finally {
       if (mounted) {
         setState(() => _isGeneratingRecommendedPath = false);
@@ -1474,43 +1617,23 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
   }
 
   Future<void> _clearRecommendedPath() async {
+    if (_isGeneratingRecommendedPath) return;
+    setState(() => _isGeneratingRecommendedPath = true);
     try {
-      setState(() => _isGeneratingRecommendedPath = true);
       final supabase = context.read<SupabaseService>();
       await supabase.clearRecommendedPath(propertyId: _property.id);
 
       if (!mounted) return;
       setState(() {
-        _property = Property(
-          id: _property.id,
-          name: _property.name,
-          address: _property.address,
-          notes: _property.notes,
-          ownerId: _property.ownerId,
-          assignedTo: _property.assignedTo,
-          mapGeojson: _property.mapGeojson,
-          orthomosaicUrl: _property.orthomosaicUrl,
-          exclusionZones: _property.exclusionZones,
-          specialZones: _property.specialZones,
-          outerBoundary: _property.outerBoundary,
-          recommendedPath: null,
-          treatmentType: _property.treatmentType,
-          lastApplication: _property.lastApplication,
-          frequencyDays: _property.frequencyDays,
-          nextDue: _property.nextDue,
-          applicationRatePerAcre: _property.applicationRatePerAcre,
-          applicationRateUnit: _property.applicationRateUnit,
-          chemicalCostPerUnit: _property.chemicalCostPerUnit,
-          defaultTankCapacityGallons: _property.defaultTankCapacityGallons,
-          createdAt: _property.createdAt,
-        );
+        _property = _property.copyWith(recommendedPath: null);
         _prepareMapLayers();
       });
 
       _showSnackBar(AppSnackBar.success('Recommended path cleared.'));
     } catch (e) {
       if (!mounted) return;
-      _showSnackBar(AppSnackBar.error('Could not clear the recommended path.'));
+      _showSnackBar(AppSnackBar.error(
+          _errorText(e, 'Could not clear the recommended path.')));
     } finally {
       if (mounted) {
         setState(() => _isGeneratingRecommendedPath = false);
@@ -1584,12 +1707,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
           final a = c[0];
           final b = c[1];
           if (a is num && b is num) {
-            final first = a.toDouble();
-            final second = b.toDouble();
-            if (first.abs() <= 90 && second.abs() <= 180) {
-              points.add(LatLng(first, second));
-            } else {
-              points.add(LatLng(second, first));
+            // GeoJSON positions are always [longitude, latitude].
+            final lng = a.toDouble();
+            final lat = b.toDouble();
+            if (lat.abs() <= 90 && lng.abs() <= 180) {
+              points.add(LatLng(lat, lng));
             }
           }
         }
@@ -1848,6 +1970,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     return vertices;
   }
 
+  /// Draws the whole outer boundary as one closed yellow ring.
   List<Polyline> _buildDashedBoundary(List<LatLng> points) {
     if (points.length < 2) return const [];
 
@@ -1857,38 +1980,17 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       closed.add(closed.first);
     }
 
-    final segments = <Polyline>[];
-    for (var i = 0; i < closed.length - 1; i++) {
-      if (i.isEven) {
-        segments.add(
-          Polyline(
-            points: [closed[i], closed[i + 1]],
-            strokeWidth: 3,
-            color: const Color(0xFFFBC02D),
-          ),
-        );
-      }
-    }
-    return segments;
+    return [
+      Polyline(
+        points: closed,
+        strokeWidth: 3,
+        color: const Color(0xFFFBC02D),
+      ),
+    ];
   }
 
-  double? _estimateAcres() {
-    if (_mapBounds == null) return null;
-    const distance = Distance();
-    final midLat = (_mapBounds!.north + _mapBounds!.south) / 2;
-
-    final widthMeters = distance(
-      LatLng(midLat, _mapBounds!.west),
-      LatLng(midLat, _mapBounds!.east),
-    );
-    final heightMeters = distance(
-      LatLng(_mapBounds!.south, _mapBounds!.west),
-      LatLng(_mapBounds!.north, _mapBounds!.west),
-    );
-
-    final areaSqMeters = widthMeters * heightMeters;
-    return areaSqMeters / 4046.8564224;
-  }
+  /// Sprayable acres: the real outline area minus exclusion zones.
+  double? _estimateAcres() => _sprayableAcres;
 
   DateTime? _lastTrackedDate() {
     if (_sessions.isEmpty) return null;
@@ -1898,121 +2000,45 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     return latest;
   }
 
+  /// Only shown when the property has a real orthomosaic image.
   Widget _buildHeroImage() {
+    final scheme = Theme.of(context).colorScheme;
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: SizedBox(
-        height: 230,
+        height: 200,
         width: double.infinity,
-        child: _property.hasOrthomosaic()
-            ? Image.network(
-                _property.orthomosaicUrl!,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => _heroFallback(),
-              )
-            : _heroFallback(),
-      ),
-    );
-  }
-
-  Widget _heroFallback() {
-    final scheme = Theme.of(context).colorScheme;
-
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            scheme.primaryContainer.withValues(alpha: 0.55),
-            scheme.secondaryContainer.withValues(alpha: 0.42),
-            scheme.surfaceContainerHighest.withValues(alpha: 0.88),
-          ],
+        child: Image.network(
+          _property.orthomosaicUrl!,
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stackTrace) => Container(
+            color: scheme.surfaceContainerHighest,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.image_not_supported_outlined,
+                    color: scheme.onSurfaceVariant),
+                const SizedBox(height: 8),
+                Text(
+                  'The map image could not be loaded.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
-      child: Stack(
-        children: [
-          Positioned(
-            top: 14,
-            left: 14,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: scheme.surface.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(999),
-                border:
-                    Border.all(color: scheme.onSurface.withValues(alpha: 0.12)),
-              ),
-              child: Text(
-                'Preview',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurface.withValues(alpha: 0.7),
-                    ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 16,
-            right: 16,
-            top: 48,
-            bottom: 16,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: scheme.surface.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(14),
-                border:
-                    Border.all(color: scheme.onSurface.withValues(alpha: 0.16)),
-              ),
-              child: Stack(
-                children: [
-                  for (int i = 0; i < 6; i++)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      top: 16 + (i * 24),
-                      child: Container(
-                        height: 2,
-                        color: scheme.primary.withValues(alpha: 0.14),
-                      ),
-                    ),
-                  for (int i = 0; i < 5; i++)
-                    Positioned(
-                      top: 14,
-                      bottom: 14,
-                      left: 18 + (i * 52),
-                      child: Container(
-                        width: 2,
-                        color: scheme.tertiary.withValues(alpha: 0.14),
-                      ),
-                    ),
-                  Align(
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.map_outlined,
-                      size: 38,
-                      color: scheme.primary.withValues(alpha: 0.7),
-                    ),
-                  ),
-                  Positioned(
-                    right: 16,
-                    bottom: 16,
-                    child: Icon(
-                      Icons.navigation,
-                      size: 20,
-                      color: scheme.secondary.withValues(alpha: 0.75),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
-  Widget _statCard({required String label, required String value}) {
+  Widget _statCard({
+    required String label,
+    required String value,
+    String? detail,
+  }) {
     return Expanded(
       child: AppCard(
         child: Column(
@@ -2025,29 +2051,51 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
             const SizedBox(height: 6),
             Text(
               value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.titleMedium,
             ),
+            if (detail != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                detail,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
+  static const double _mapPanelHeight = 300;
+
   Widget _buildMapPanel() {
+    final scheme = Theme.of(context).colorScheme;
+
     if (_mapBounds == null) {
-      return AppCard(
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
+      final center = _deviceLocation ?? kNeutralMapCenter;
+      final zoom = _deviceLocation == null ? kNeutralMapZoom : 16.0;
+
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: SizedBox(
+          height: _mapPanelHeight,
           child: Stack(
             children: [
-              SizedBox(
-                height: 360,
+              Positioned.fill(
                 child: FlutterMap(
-                  options: const MapOptions(
-                    initialCenter: LatLng(34.1656, -84.7999),
-                    initialZoom: 18,
+                  key: ValueKey(
+                      'empty_map_${center.latitude}_${center.longitude}'),
+                  options: MapOptions(
+                    initialCenter: center,
+                    initialZoom: zoom,
                     interactionOptions:
-                        InteractionOptions(flags: InteractiveFlag.none),
+                        const InteractionOptions(flags: InteractiveFlag.none),
                   ),
                   children: [
                     TileLayer(
@@ -2061,56 +2109,53 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                 ),
               ),
               Positioned(
-                left: 16,
-                right: 16,
-                bottom: 16,
+                left: 12,
+                right: 12,
+                bottom: 12,
                 child: Container(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.58),
+                    color: Colors.black.withValues(alpha: 0.62),
                     borderRadius: BorderRadius.circular(14),
                     border:
                         Border.all(color: Colors.white.withValues(alpha: 0.22)),
                   ),
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Quick Setup - Walk Boundaries',
+                        _canEdit ? 'No boundary yet' : 'No map yet',
                         style:
                             Theme.of(context).textTheme.titleMedium?.copyWith(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w800,
                                 ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       Text(
-                        'Walk the edge, tap Finish when done. Drone import is still the preferred and most accurate mode when available.',
+                        _canEdit
+                            ? 'Walk the edge of the lawn or draw it on the map to get started.'
+                            : 'The property owner has not set up a map for this property yet.',
                         style: Theme.of(context)
                             .textTheme
                             .bodySmall
                             ?.copyWith(color: Colors.white70),
                       ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _openBoundarySetupWizard,
-                          icon: const Icon(Icons.directions_walk),
-                          label: const Text('Quick Setup - Walk Boundaries'),
+                      if (_canEdit) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                            ),
+                            onPressed: _openBoundarySetupWizard,
+                            icon: const Icon(Icons.directions_walk),
+                            label: const Text('Quick setup'),
+                          ),
                         ),
-                      ),
-                      // Full drone orthomosaic + live subtraction is a future upgrade
-                      // Drone/WebODM import hidden for MVP — keep basic satellite imagery.
-                      // const SizedBox(height: 8),
-                      // SizedBox(
-                      //   width: double.infinity,
-                      //   child: OutlinedButton.icon(
-                      //     onPressed: _openWebODMBuilder,
-                      //     icon: const Icon(Icons.add_chart_outlined),
-                      //     label: const Text('Import Drone Map'),
-                      //   ),
-                      // ),
+                      ],
                     ],
                   ),
                 ),
@@ -2121,339 +2166,349 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       );
     }
 
+    final bounds = _mapBounds!;
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
-      child: FlutterMap(
-        options: MapOptions(
-          initialCenter: LatLng(
-            (_mapBounds!.south + _mapBounds!.north) / 2,
-            (_mapBounds!.west + _mapBounds!.east) / 2,
+      child: SizedBox(
+        height: _mapPanelHeight,
+        child: FlutterMap(
+          // A new key refits the camera whenever the outline changes.
+          key: ValueKey(
+            'map_${bounds.south}_${bounds.west}_${bounds.north}_${bounds.east}',
           ),
-          initialZoom: 18,
-        ),
-        children: [
-          // Always show satellite tiles in preview — no drone map required.
-          TileLayer(
-            urlTemplate: _satelliteUrlTemplate,
-            userAgentPackageName: MapTileDefaults.userAgent,
-            errorImage: MapTileDefaults.offlineTileImage,
-            evictErrorTileStrategy:
-                EvictErrorTileStrategy.notVisibleRespectMargin,
+          options: MapOptions(
+            initialCenter: bounds.center,
+            initialZoom: 18,
+            initialCameraFit: CameraFit.bounds(
+              bounds: bounds,
+              padding: const EdgeInsets.all(24),
+              maxZoom: 19,
+            ),
+            // No one-finger drag so the page can still scroll past the map.
+            interactionOptions: const InteractionOptions(
+              flags: InteractiveFlag.pinchZoom |
+                  InteractiveFlag.pinchMove |
+                  InteractiveFlag.doubleTapZoom,
+            ),
           ),
-          // Outer boundary in yellow (matches in-session color).
-          if (_outerBoundaryDashed.isNotEmpty)
-            PolylineLayer(polylines: _outerBoundaryDashed),
-          // Exclusion zones in red.
-          if (_exclusionPolygons.isNotEmpty)
-            PolygonLayer(polygons: _exclusionPolygons),
-          if (_exclusionNotePins.isNotEmpty)
-            MarkerLayer(
-              markers: _exclusionNotePins
-                  .map(
-                    (pin) => Marker(
-                      point: pin.point,
-                      width: 26,
-                      height: 26,
-                      child: GestureDetector(
-                        onTap: () {
-                          showDialog(
-                            context: context,
-                            builder: (context) => AlertDialog(
-                              title: const Text('Exclusion Zone Note'),
-                              content: Text(pin.note),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(context),
-                                  child: const Text('Close'),
-                                ),
-                              ],
+          children: [
+            TileLayer(
+              urlTemplate: _satelliteUrlTemplate,
+              userAgentPackageName: MapTileDefaults.userAgent,
+              errorImage: MapTileDefaults.offlineTileImage,
+              evictErrorTileStrategy:
+                  EvictErrorTileStrategy.notVisibleRespectMargin,
+            ),
+            // Outer boundary in yellow (matches in-session color).
+            if (_outerBoundaryDashed.isNotEmpty)
+              PolylineLayer(polylines: _outerBoundaryDashed),
+            // Exclusion zones in red.
+            if (_exclusionPolygons.isNotEmpty)
+              PolygonLayer(polygons: _exclusionPolygons),
+            if (_recommendedPathDashed.isNotEmpty)
+              PolylineLayer(polylines: _recommendedPathDashed),
+            if (_exclusionNotePins.isNotEmpty)
+              MarkerLayer(
+                markers: _exclusionNotePins
+                    .map(
+                      (pin) => Marker(
+                        point: pin.point,
+                        width: 48,
+                        height: 48,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            showDialog(
+                              context: context,
+                              builder: (context) => AlertDialog(
+                                title: const Text('Zone note'),
+                                content: Text(pin.note),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(context),
+                                    child: const Text('Close'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                          child: Center(
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: scheme.error,
+                                shape: BoxShape.circle,
+                                border:
+                                    Border.all(color: Colors.white, width: 1.8),
+                              ),
+                              child: Icon(
+                                Icons.sticky_note_2_outlined,
+                                color: scheme.onError,
+                                size: 15,
+                              ),
                             ),
-                          );
-                        },
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.red.shade700,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.white, width: 1.8),
-                          ),
-                          child: const Icon(
-                            Icons.sticky_note_2_outlined,
-                            color: Colors.white,
-                            size: 14,
                           ),
                         ),
                       ),
-                    ),
-                  )
-                  .toList(),
-            ),
-          if (_recommendedPathDashed.isNotEmpty)
-            PolylineLayer(polylines: _recommendedPathDashed),
-        ],
+                    )
+                    .toList(),
+              ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildActionButtons(bool isCompactLayout) {
-    // Full drone orthomosaic + live subtraction is a future upgrade
-    // Drone/WebODM import hidden for MVP — keep basic satellite imagery.
-    final canImportNewMap = _property.hasMapData() || (_mapLimit?.allowed ?? true);
-    final mapButton = OutlinedButton.icon(
-      onPressed: _currentUser == null || !canImportNewMap ? null : _openWebODMBuilder,
-      icon: const Icon(Icons.map_outlined),
-      label: Text(
-        _property.hasMapData()
-            ? 'Update Map'
-            : 'Import Map',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+  static final ButtonStyle _setupButtonStyle = OutlinedButton.styleFrom(
+    minimumSize: const Size.fromHeight(48),
+    alignment: Alignment.centerLeft,
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+  );
+
+  Widget _setupButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback? onPressed,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          style: _setupButtonStyle,
+          onPressed: onPressed,
+          icon: Icon(icon),
+          label: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ),
     );
+  }
 
-    final exclusionButton = OutlinedButton.icon(
-      onPressed: _openExclusionZoneDrawer,
-      icon: const Icon(Icons.edit_location_alt_outlined),
-      label: const Text(
-        'Draw Exclusion Zones',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-    );
+  /// Owner-only tools for the map. Hidden for everyone else.
+  Widget _buildMapSetupSection() {
+    final hasArea = _property.hasDrawableArea();
+    final canImportNewMap =
+        _property.hasMapData() || (_mapLimit?.allowed ?? true);
 
-    if (isCompactLayout) {
-      return Column(
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(width: double.infinity, child: mapButton),
-          const SizedBox(height: 12),
-          SizedBox(width: double.infinity, child: exclusionButton),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: _openBoundarySetupWizard,
-              icon: const Icon(Icons.directions_walk),
-              label: const Text(
-                'Quick Setup - Walk Boundaries',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+          Text(
+            'Map setup',
+            style: Theme.of(context).textTheme.titleMedium,
           ),
-        ],
-      );
-    }
-
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(child: mapButton),
-            const SizedBox(width: 16),
-            Expanded(child: exclusionButton),
+          if (!hasArea) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Start with Quick setup. Zones and paths unlock once the boundary is saved.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            ),
           ],
-        ),
-        const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
+          _setupButton(
+            icon: Icons.directions_walk,
+            label: 'Quick setup',
             onPressed: _openBoundarySetupWizard,
-            icon: const Icon(Icons.directions_walk),
-            label: const Text(
-              'Quick Setup - Walk Boundaries',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
           ),
-        ),
-      ],
+          if (hasArea) ...[
+            _setupButton(
+              icon: Icons.polyline_outlined,
+              label: _property.hasOuterBoundary()
+                  ? 'Edit outer boundary'
+                  : 'Set outer boundary',
+              onPressed: _openOuterBoundaryDrawer,
+            ),
+            _setupButton(
+              icon: Icons.edit_location_alt_outlined,
+              label: 'Exclusion zones',
+              onPressed: _openExclusionZoneDrawer,
+            ),
+          ],
+          _setupButton(
+            icon: Icons.map_outlined,
+            label: _property.hasMapData() ? 'Update map' : 'Import map',
+            onPressed: (_currentUser == null || !canImportNewMap)
+                ? null
+                : _openWebODMBuilder,
+          ),
+          if (_canManageRecommendedPath) ...[
+            _setupButton(
+              icon: _hasRecommendedPath
+                  ? Icons.refresh_outlined
+                  : Icons.route_outlined,
+              label: _isGeneratingRecommendedPath
+                  ? 'Working...'
+                  : (_hasRecommendedPath
+                      ? 'Remake recommended path'
+                      : 'Make recommended path'),
+              onPressed: _isGeneratingRecommendedPath
+                  ? null
+                  : _generateRecommendedPath,
+            ),
+            if (_hasRecommendedPath)
+              _setupButton(
+                icon: Icons.layers_clear_outlined,
+                label: 'Clear path',
+                onPressed: _isGeneratingRecommendedPath
+                    ? null
+                    : _clearRecommendedPath,
+              ),
+          ],
+          if (_isCorporateAdmin)
+            _setupButton(
+              icon: Icons.group_outlined,
+              label: 'Assign to worker (${_property.assignedTo.length})',
+              onPressed: _isAssigning ? null : _showAssignWorkersSheet,
+            ),
+        ],
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final estimatedAcres = _estimateAcres();
+    final sprayableAcres = _estimateAcres();
+    final totalAcres = _totalAcres;
     final lastTracked = _lastTrackedDate();
+    final showFirstLoadSpinner = _isLoading && !_hasLoadedOnce;
+    String? sprayableDetail;
+    if (totalAcres != null &&
+        sprayableAcres != null &&
+        (totalAcres - sprayableAcres) > 0.005) {
+      sprayableDetail = '${AppFormat.acres(sprayableAcres)} sprayable';
+    }
 
     return Scaffold(
       appBar: AppBar(
         title: Text(_property.name),
         actions: [
-          IconButton(
-            onPressed: _showEditPropertyDialog,
-            icon: Icon(Icons.edit_outlined, size: _outdoorModeEnabled ? 34 : 24),
-            tooltip: 'Edit property',
-          ),
-          PopupMenuButton<String>(
-            icon: Icon(Icons.more_vert, size: _outdoorModeEnabled ? 34 : 24),
-            onSelected: (value) {
-              if (value == 'delete') _confirmDeleteProperty();
-            },
-            itemBuilder: (context) => [
-              const PopupMenuItem(
-                value: 'delete',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_outline, color: Colors.red),
-                    SizedBox(width: 8),
-                    Text('Delete Property', style: TextStyle(color: Colors.red)),
-                  ],
+          if (_canEdit)
+            IconButton(
+              onPressed: _showEditPropertyDialog,
+              icon: Icon(Icons.edit_outlined,
+                  size: _outdoorModeEnabled ? 34 : 24),
+              tooltip: 'Edit property',
+            ),
+          if (_canEdit)
+            PopupMenuButton<String>(
+              icon: Icon(Icons.more_vert, size: _outdoorModeEnabled ? 34 : 24),
+              enabled: !_isDeleting,
+              onSelected: (value) {
+                if (value == 'delete') _confirmDeleteProperty();
+              },
+              itemBuilder: (context) => [
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_outline, color: Colors.red),
+                      SizedBox(width: 8),
+                      Text('Delete property',
+                          style: TextStyle(color: Colors.red)),
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
         ],
       ),
-      body: _isLoading
+      body: showFirstLoadSpinner
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  child: Column(
+                if (_isLoading || _isDeleting)
+                  const LinearProgressIndicator(minHeight: 2),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                     children: [
-                      _buildHeroImage(),
-                      const SizedBox(height: 16),
+                      if (_property.hasOrthomosaic()) ...[
+                        _buildHeroImage(),
+                        const SizedBox(height: 16),
+                      ],
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _statCard(
                             label: 'Acres',
-                            value: estimatedAcres == null
+                            value: totalAcres == null
                                 ? 'N/A'
-                                : AppFormat.acres(estimatedAcres),
+                                : AppFormat.acres(totalAcres),
+                            detail: sprayableDetail,
                           ),
                           const SizedBox(width: 12),
                           _statCard(
-                            label: 'Last Tracked',
+                            label: 'Last tracked',
                             value: lastTracked == null
                                 ? 'Never'
                                 : DateFormat.yMMMd().format(lastTracked),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 16),
+                      _buildMapPanel(),
+                      if (_canEdit) ...[
+                        const SizedBox(height: 16),
+                        _buildMapSetupSection(),
+                      ],
+                      const SizedBox(height: 16),
                       _buildTreatmentPlannerCard(),
                     ],
-                  ),
-                )
-                    .animate()
-                    .fadeIn(duration: 260.ms)
-                    .slideY(begin: 0.04, end: 0),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
-                    child: _buildMapPanel(),
-                  ),
-                ).animate().fadeIn(delay: 90.ms, duration: 260.ms),
+                  ).animate().fadeIn(duration: 260.ms),
+                ),
               ],
             ),
       bottomNavigationBar: SafeArea(
         top: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isCompactLayout = constraints.maxWidth < 640;
-
-            return Container(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surface,
-                border: Border(
-                  top: BorderSide(
-                    color: Theme.of(context).dividerColor,
-                  ),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surface,
+            border: Border(
+              top: BorderSide(color: Theme.of(context).dividerColor),
+            ),
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            height: _outdoorModeEnabled ? 64 : 52,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF2E7D32),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
                 ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: double.infinity,
-                    child: FloatingActionButton.extended(
-                      heroTag: 'start_tracking_fab',
-                      onPressed: _isLoading ? null : _startTracking,
-                      backgroundColor: const Color(0xFF2E7D32),
-                      foregroundColor: Colors.white,
-                      icon: Icon(Icons.play_arrow, size: _outdoorModeEnabled ? 36 : 24),
-                      label: Text('Start Tracking', style: TextStyle(fontSize: _outdoorModeEnabled ? 22 : 16, fontWeight: FontWeight.w700)),
-                      extendedPadding: EdgeInsets.symmetric(horizontal: _outdoorModeEnabled ? 28 : 16, vertical: _outdoorModeEnabled ? 16 : 8),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildActionButtons(isCompactLayout),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: _property.hasMapData()
-                          ? _openOuterBoundaryDrawer
-                          : null,
-                      icon: const Icon(Icons.polyline_outlined),
-                      label: Text(
-                        _property.hasOuterBoundary()
-                            ? 'Update Outer Boundary'
-                            : 'Set Outer Boundary',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              onPressed: (_isStarting || showFirstLoadSpinner)
+                  ? null
+                  : _startTracking,
+              icon: _isStarting
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
                       ),
-                    ),
-                  ),
-                  if (_canManageRecommendedPath) ...[
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: _isGeneratingRecommendedPath
-                            ? null
-                            : _generateRecommendedPath,
-                        icon: Icon(
-                          _hasRecommendedPath
-                              ? Icons.refresh_outlined
-                              : Icons.route_outlined,
-                        ),
-                        label: Text(
-                          _isGeneratingRecommendedPath
-                              ? 'Generating...'
-                              : (_hasRecommendedPath
-                                  ? 'Regenerate Recommended Path'
-                                  : 'Generate Recommended Path'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                    if (_hasRecommendedPath) ...[
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          onPressed: _isGeneratingRecommendedPath
-                              ? null
-                              : _clearRecommendedPath,
-                          icon: const Icon(Icons.layers_clear_outlined),
-                          label: const Text('Clear Path'),
-                        ),
-                      ),
-                    ],
-                  ],
-                  if ((_currentUser?.role ?? '').toLowerCase() ==
-                      'corporate_admin') ...[
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: _showAssignWorkersSheet,
-                        icon: const Icon(Icons.group_outlined),
-                        label: Text(
-                          'Assign to Worker (${_property.assignedTo.length})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
+                    )
+                  : Icon(Icons.play_arrow,
+                      size: _outdoorModeEnabled ? 32 : 24),
+              label: Text(
+                'Start Tracking',
+                style: TextStyle(
+                  fontSize: _outdoorModeEnabled ? 22 : 16,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            );
-          },
+            ),
+          ),
         ),
       ),
     );

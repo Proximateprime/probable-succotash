@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:provider/provider.dart';
@@ -69,8 +71,13 @@ class _ExportScreenState extends State<ExportScreen> {
   bool _isGenerating = false;
   bool _success = false;
   bool _isLoadingSavedSignature = true;
-  bool _useSavedSignature = true;
-  String? _pdfUrl;
+  // A saved signature is only used when the applicator taps
+  // "Use my saved signature" for this job.
+  bool _useSavedSignature = false;
+  bool _isUploading = false;
+  bool _uploadFailed = false;
+  // Storage reference (ct-storage:...) of the uploaded PDF, not a link.
+  String? _pdfRef;
   String? _savedApplicatorName;
   Uint8List? _savedSignatureBytes;
   Uint8List? _lastGeneratedPdfBytes;
@@ -112,11 +119,6 @@ class _ExportScreenState extends State<ExportScreen> {
         _savedApplicatorName = savedName;
         _isLoadingSavedSignature = false;
       });
-
-      if (_applicatorNameController.text.trim().isEmpty &&
-          (savedName?.trim().isNotEmpty ?? false)) {
-        _applicatorNameController.text = savedName!.trim();
-      }
     } catch (_) {
       if (!mounted) return;
       setState(() => _isLoadingSavedSignature = false);
@@ -148,12 +150,12 @@ class _ExportScreenState extends State<ExportScreen> {
     setState(() {
       _savedSignatureBytes = bytes;
       _savedApplicatorName = _applicatorNameController.text.trim();
-      _useSavedSignature = true;
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-          content: Text('Saved signature profile for one-tap reuse.')),
+          content: Text(
+              'Signature saved. Tap "Use my saved signature" on a later job to reuse it.')),
     );
   }
 
@@ -237,8 +239,18 @@ class _ExportScreenState extends State<ExportScreen> {
     final minLng = lngs.reduce(math.min);
     final maxLng = lngs.reduce(math.max);
 
-    final latSpan = math.max(1e-6, maxLat - minLat);
-    final lngSpan = math.max(1e-6, maxLng - minLng);
+    // One scale for both axes so the shape isn't stretched. A degree of
+    // longitude is shorter than a degree of latitude away from the
+    // equator, so longitude is scaled by cos(latitude).
+    final midLatRadians = ((minLat + maxLat) / 2) * math.pi / 180;
+    final lngFactor = math.max(0.01, math.cos(midLatRadians));
+    final spanX = math.max(1e-9, (maxLng - minLng) * lngFactor);
+    final spanY = math.max(1e-9, maxLat - minLat);
+    const drawWidth = width - (padding * 2);
+    const drawHeight = height - (padding * 2);
+    final scale = math.min(drawWidth / spanX, drawHeight / spanY);
+    final offsetX = (width - ((maxLng - minLng) * lngFactor * scale)) / 2;
+    final offsetY = (height - ((maxLat - minLat) * scale)) / 2;
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
@@ -256,10 +268,8 @@ class _ExportScreenState extends State<ExportScreen> {
     }
 
     ui.Offset normalize(TrackingPath p) {
-      final nx = (p.longitude - minLng) / lngSpan;
-      final ny = (p.latitude - minLat) / latSpan;
-      final x = padding + (nx * (width - (padding * 2)));
-      final y = height - (padding + (ny * (height - (padding * 2))));
+      final x = offsetX + ((p.longitude - minLng) * lngFactor * scale);
+      final y = height - (offsetY + ((p.latitude - minLat) * scale));
       return ui.Offset(x, y);
     }
 
@@ -293,23 +303,93 @@ class _ExportScreenState extends State<ExportScreen> {
     return byteData?.buffer.asUint8List();
   }
 
+  static const List<String> _checklistKeys = [
+    'covered_bare_soil',
+    'avoided_green_areas',
+    'no_product_left',
+  ];
+
+  String get _pdfFileName => 'covertrack_${widget.sessionId}.pdf';
+
+  /// Date and time in the phone's time zone, with the zone name, for the PDF.
+  static String _formatDateTime(DateTime time) {
+    final local = time.toLocal();
+    return '${DateFormat.yMMMd().add_jm().format(local)} ${local.timeZoneName}';
+  }
+
+  static String _shortId(String id) =>
+      id.length > 16 ? id.substring(0, 16) : id;
+
+  static String _yesNo(dynamic value) => value == true ? 'Yes' : 'No';
+
+  static String _textOf(dynamic value) =>
+      value == null ? '' : value.toString().trim();
+
+  /// Downloads the job photo so it can be embedded in the PDF. Returns null
+  /// when it can't be fetched or decoded, so the PDF never carries a link
+  /// that expires.
+  Future<pw.MemoryImage?> _loadJobPhoto(String stored) async {
+    try {
+      final url = await StorageService.openableUrl(stored);
+      if (url == null) return null;
+      final uri = Uri.tryParse(url);
+      if (uri == null || !(uri.isScheme('https') || uri.isScheme('http'))) {
+        return null;
+      }
+      final response =
+          await http.get(uri).timeout(const Duration(seconds: 15));
+      final bytes = response.bodyBytes;
+      if (response.statusCode != 200 || bytes.isEmpty) return null;
+
+      // JPEG goes into the PDF as is. Anything else (PNG, HEIC and so on)
+      // is decoded by the phone and re-encoded as PNG.
+      final isJpeg = bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+      if (isJpeg) {
+        return pw.MemoryImage(bytes);
+      }
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 1200);
+      final frame = await codec.getNextFrame();
+      final data =
+          await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      frame.image.dispose();
+      if (data == null) return null;
+      return pw.MemoryImage(data.buffer.asUint8List());
+    } catch (e) {
+      logger.w('Could not add the job photo to the PDF: $e');
+      return null;
+    }
+  }
+
+  void _showMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Colors.red : null,
+      ),
+    );
+  }
+
+  void _toggleSavedSignature() {
+    setState(() {
+      _useSavedSignature = !_useSavedSignature;
+      if (_useSavedSignature &&
+          _applicatorNameController.text.trim().isEmpty &&
+          (_savedApplicatorName?.trim().isNotEmpty ?? false)) {
+        _applicatorNameController.text = _savedApplicatorName!.trim();
+      }
+    });
+  }
+
   Future<void> _generatePdf() async {
+    if (widget.propertyId.isEmpty || widget.sessionId.isEmpty) {
+      _showMessage('Save the job first, then create the PDF.', isError: true);
+      return;
+    }
+
     setState(() => _isGenerating = true);
 
     try {
-      // Safety checks
-      if (widget.propertyId.isEmpty || widget.sessionId.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Create a session first'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-        return;
-      }
-
       final supabase = context.read<SupabaseService>();
       final property = await supabase.fetchProperty(widget.propertyId);
       final session = await supabase.fetchTrackingSession(widget.sessionId);
@@ -322,18 +402,43 @@ class _ExportScreenState extends State<ExportScreen> {
       final typedName = _applicatorNameController.text.trim();
       final applicatorName = typedName.isNotEmpty
           ? typedName
-          : (_useSavedSignature ? (_savedApplicatorName ?? '') : '');
+          : (_useSavedSignature ? (_savedApplicatorName ?? '').trim() : '');
+
+      final checklist = session?.checklistData;
+      final hasChecklistAnswers = checklist != null &&
+          _checklistKeys.any((key) => checklist.containsKey(key));
+      final checklistSkipped = checklist != null &&
+          checklist['skipped'] == true &&
+          !hasChecklistAnswers;
+      final checklistNotes = _textOf(checklist?['notes']);
+
+      final summaryNotes = (widget.summaryNotes ?? '').trim().isNotEmpty
+          ? widget.summaryNotes!.trim()
+          : _textOf(checklist?['job_summary_notes']);
+      final storedPhoto = (widget.summaryPhotoUrl ?? '').trim().isNotEmpty
+          ? widget.summaryPhotoUrl!.trim()
+          : _textOf(checklist?['job_summary_photo_url']);
+      final hasPhoto = storedPhoto.isNotEmpty;
+      final jobPhoto = hasPhoto ? await _loadJobPhoto(storedPhoto) : null;
+
+      final jobStart = session?.startTime;
+      final jobEnd = session?.endTime;
+      final productUsed = widget.estimatedChemicalUsed;
+      final productUnit = (widget.applicationRateUnit ?? '').trim();
+      final partialReason = _textOf(session?.partialCompletionReason);
 
       final pdf = pw.Document();
-      final timestamp = DateTime.now();
+      final createdAt = DateTime.now();
+      final heading =
+          pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold);
 
       pdf.addPage(
         pw.MultiPage(
           pageFormat: PdfPageFormat.a4,
           margin: const pw.EdgeInsets.all(32),
-          build: (context) => [
+          build: (pdfContext) => [
             pw.Text(
-              'SprayMap Pro Proof of Coverage',
+              'CoverTrack Proof of Coverage',
               style: pw.TextStyle(fontSize: 24, fontWeight: pw.FontWeight.bold),
             ),
             pw.SizedBox(height: 20),
@@ -347,9 +452,17 @@ class _ExportScreenState extends State<ExportScreen> {
                 children: [
                   pw.Text('Property: ${widget.propertyName}'),
                   pw.SizedBox(height: 8),
-                  pw.Text('Session: ${widget.sessionId.substring(0, 16)}'),
+                  pw.Text('Job ID: ${_shortId(widget.sessionId)}'),
                   pw.SizedBox(height: 8),
-                  pw.Text('Date: $timestamp'),
+                  pw.Text(
+                    'Job started: ${jobStart == null ? 'Not recorded' : _formatDateTime(jobStart)}',
+                  ),
+                  pw.SizedBox(height: 8),
+                  pw.Text(
+                    'Job finished: ${jobEnd == null ? 'Not recorded' : _formatDateTime(jobEnd)}',
+                  ),
+                  pw.SizedBox(height: 8),
+                  pw.Text('Report created: ${_formatDateTime(createdAt)}'),
                 ],
               ),
             ),
@@ -378,68 +491,23 @@ class _ExportScreenState extends State<ExportScreen> {
                       'Time taken: ${_formatDuration(widget.timeTakenSeconds!)}',
                     ),
                   ],
-                  pw.SizedBox(height: 8),
-                  pw.Text('GPS Points: ${widget.paths.length}'),
-                ],
-              ),
-            ),
-            pw.SizedBox(height: 20),
-            pw.Container(
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(
-                  color: (session?.overlapPercent ?? 0) >=
-                          (session?.overlapThreshold ?? 25)
-                      ? PdfColors.red300
-                      : PdfColors.grey300,
-                ),
-                color: (session?.overlapPercent ?? 0) >=
-                        (session?.overlapThreshold ?? 25)
-                    ? PdfColors.red50
-                    : PdfColors.white,
-              ),
-              padding: const pw.EdgeInsets.all(16),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text(
-                    'Overlap Review',
-                    style: pw.TextStyle(
-                      fontSize: 18,
-                      fontWeight: pw.FontWeight.bold,
-                    ),
-                  ),
-                  pw.SizedBox(height: 8),
-                  pw.Text(
-                    'Estimated overlap: ${(widget.overlapPercent ?? session?.overlapPercent ?? 0).toStringAsFixed(1)}%',
-                  ),
-                  if (widget.estimatedChemicalUsed != null) ...[
-                    pw.SizedBox(height: 6),
+                  if (productUsed != null) ...[
+                    pw.SizedBox(height: 8),
                     pw.Text(
-                      'Estimated chemical used: ${widget.estimatedChemicalUsed!.toStringAsFixed(2)} ${widget.applicationRateUnit}',
+                      'Estimated product used: ${productUsed.toStringAsFixed(2)}${productUnit.isEmpty ? '' : ' $productUnit'}',
                     ),
                   ],
-                  pw.SizedBox(height: 6),
-                  pw.Text(
-                    widget.potentialSavings == null
-                        ? ((session?.overlapSavingsEstimate == null)
-                            ? 'Potential savings opportunity: unavailable'
-                            : 'Potential savings opportunity: \$${session!.overlapSavingsEstimate!.toStringAsFixed(2)}')
-                        : 'Potential savings opportunity: \$${widget.potentialSavings!.toStringAsFixed(2)}',
-                  ),
-                  if (session?.partialCompletionReason != null) ...[
-                    pw.SizedBox(height: 6),
-                    pw.Text(
-                      'Partial completion note: ${session!.partialCompletionReason}',
-                    ),
+                  pw.SizedBox(height: 8),
+                  pw.Text('GPS points: ${widget.paths.length}'),
+                  if (partialReason.isNotEmpty) ...[
+                    pw.SizedBox(height: 8),
+                    pw.Text('Partial completion note: $partialReason'),
                   ],
                 ],
               ),
             ),
             pw.SizedBox(height: 20),
-            pw.Text(
-              'Coverage Path Snapshot',
-              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
-            ),
+            pw.Text('Coverage Path Snapshot', style: heading),
             pw.SizedBox(height: 8),
             if (pathPreviewBytes == null)
               pw.Text('No GPS path data available for preview.')
@@ -455,61 +523,50 @@ class _ExportScreenState extends State<ExportScreen> {
                 ),
               ),
             pw.SizedBox(height: 20),
-            pw.Text(
-              'Treatment Checklist',
-              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
-            ),
+            pw.Text('Treatment Checklist', style: heading),
             pw.SizedBox(height: 8),
-            if (session?.checklistData == null)
-              pw.Text('No checklist was saved.')
-            else if ((session!.checklistData!['skipped'] ?? false) == true)
-              pw.Text(
-                'Checklist skipped${((session.checklistData!['notes'] ?? '') as String).trim().isEmpty ? '' : ' | Notes: ${session.checklistData!['notes']}'}',
-              )
-            else
+            if (hasChecklistAnswers)
               pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
                   pw.Text(
-                    'Covered all intended bare soil: ${session.checklistData!['covered_bare_soil'] == true ? 'Yes' : 'No'}',
+                    'Covered all intended bare soil: ${_yesNo(checklist['covered_bare_soil'])}',
                   ),
                   pw.Text(
-                    'Avoided all green areas: ${session.checklistData!['avoided_green_areas'] == true ? 'Yes' : 'No'}',
+                    'Avoided all green areas: ${_yesNo(checklist['avoided_green_areas'])}',
                   ),
                   pw.Text(
-                    'No product left in tank: ${session.checklistData!['no_product_left'] == true ? 'Yes' : 'No'}',
+                    'No product left in tank: ${_yesNo(checklist['no_product_left'])}',
                   ),
-                  if (((session.checklistData!['notes'] ?? '') as String)
-                      .trim()
-                      .isNotEmpty)
-                    pw.Text('Notes: ${session.checklistData!['notes']}'),
+                  if (checklistNotes.isNotEmpty)
+                    pw.Text('Notes: $checklistNotes'),
                 ],
-              ),
-            if ((widget.summaryNotes ?? '').trim().isNotEmpty ||
-                (widget.summaryPhotoUrl ?? '').trim().isNotEmpty) ...[
-              pw.SizedBox(height: 20),
+              )
+            else if (checklistSkipped)
               pw.Text(
-                'Job Summary Notes',
-                style:
-                    pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
-              ),
+                'Checklist skipped${checklistNotes.isEmpty ? '' : '. Notes: $checklistNotes'}',
+              )
+            else
+              pw.Text('No checklist was saved.'),
+            if (summaryNotes.isNotEmpty || hasPhoto) ...[
+              pw.SizedBox(height: 20),
+              pw.Text('Job Summary Notes', style: heading),
               pw.SizedBox(height: 8),
-              if ((widget.summaryNotes ?? '').trim().isNotEmpty)
-                pw.Text('Notes: ${widget.summaryNotes}'),
-              if ((widget.summaryPhotoUrl ?? '').trim().isNotEmpty)
-                pw.UrlLink(
-                  destination: widget.summaryPhotoUrl!,
-                  child: pw.Text(
-                    'Photo: ${widget.summaryPhotoUrl}',
-                    style: const pw.TextStyle(color: PdfColors.blue),
-                  ),
+              if (summaryNotes.isNotEmpty) pw.Text('Notes: $summaryNotes'),
+              if (jobPhoto != null) ...[
+                pw.SizedBox(height: 8),
+                pw.Container(
+                  height: 240,
+                  alignment: pw.Alignment.centerLeft,
+                  child: pw.Image(jobPhoto, fit: pw.BoxFit.contain),
                 ),
+              ] else if (hasPhoto) ...[
+                pw.SizedBox(height: 6),
+                pw.Text('Photo saved with the job'),
+              ],
             ],
             pw.SizedBox(height: 20),
-            pw.Text(
-              'Exclusion Zones',
-              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
-            ),
+            pw.Text('Exclusion Zones', style: heading),
             pw.SizedBox(height: 8),
             if (exclusionZoneInfos.isEmpty)
               pw.Text('No exclusion zones recorded.')
@@ -521,16 +578,13 @@ class _ExportScreenState extends State<ExportScreen> {
                     pw.Padding(
                       padding: const pw.EdgeInsets.only(bottom: 6),
                       child: pw.Text(
-                        'Zone ${i + 1}: ${exclusionZoneInfos[i].pointCount} points | Note: ${exclusionZoneInfos[i].note ?? 'No note'}',
+                        'Zone ${i + 1}: ${exclusionZoneInfos[i].pointCount} points. Note: ${exclusionZoneInfos[i].note ?? 'No note'}',
                       ),
                     ),
                 ],
               ),
             pw.SizedBox(height: 20),
-            pw.Text(
-              'Applicator Sign-Off',
-              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
-            ),
+            pw.Text('Applicator Sign-Off', style: heading),
             pw.SizedBox(height: 8),
             pw.Container(
               width: double.infinity,
@@ -543,10 +597,10 @@ class _ExportScreenState extends State<ExportScreen> {
                 children: [
                   pw.Text(
                       'Applicator: ${applicatorName.isEmpty ? 'Not provided' : applicatorName}'),
-                  pw.SizedBox(height: 6),
-                  pw.Text('Signed at: ${DateTime.now()}'),
                   pw.SizedBox(height: 10),
-                  if (signatureBytes != null)
+                  if (signatureBytes != null) ...[
+                    pw.Text('Signed at: ${_formatDateTime(createdAt)}'),
+                    pw.SizedBox(height: 10),
                     pw.Container(
                       height: 80,
                       padding: const pw.EdgeInsets.all(4),
@@ -557,8 +611,8 @@ class _ExportScreenState extends State<ExportScreen> {
                         pw.MemoryImage(signatureBytes),
                         fit: pw.BoxFit.contain,
                       ),
-                    )
-                  else
+                    ),
+                  ] else
                     pw.Text('No signature captured.'),
                 ],
               ),
@@ -568,73 +622,79 @@ class _ExportScreenState extends State<ExportScreen> {
       );
 
       final Uint8List pdfBytes = await pdf.save();
-      _lastGeneratedPdfBytes = pdfBytes;
+      if (!mounted) return;
       setState(() {
+        _lastGeneratedPdfBytes = pdfBytes;
         _success = true;
+        _pdfRef = null;
+        _uploadFailed = false;
       });
 
       logger.i(
         'Uploading PDF for property ${widget.propertyId}, session ${widget.sessionId}',
       );
-
-      // Upload PDF to Supabase Storage
-      final storage = StorageService();
-      final pdfUrl = await storage.uploadPdf(
-        pdfBytes: pdfBytes,
-        propertyId: widget.propertyId,
-        sessionId: widget.sessionId,
-      );
-
-      if (pdfUrl != null) {
-        logger.i('PDF upload successful.');
-
-        // Save signed URL to tracking_sessions table
-        await supabase.updateSessionProofPdfUrl(
-          sessionId: widget.sessionId,
-          proofPdfUrl: pdfUrl,
-        );
-
-        logger.i('PDF URL stored on session ${widget.sessionId}.');
-
-        setState(() {
-          _success = true;
-          _pdfUrl = pdfUrl;
-        });
-
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('✓ Proof PDF generated, uploaded, and saved!'),
-              duration: Duration(seconds: 2),
-            ),
-          );
-        }
-      } else {
-        logger.w('PDF upload failed.');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content:
-                  Text('PDF saved locally. Upload failed; retry when online.'),
-              backgroundColor: Colors.red,
-            ),
-          );
-        }
-      }
+      await _uploadPdf(pdfBytes, supabase);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      logger.e('Proof PDF could not be created: $e');
+      _showMessage("Couldn't create the PDF. Please try again.",
+          isError: true);
     } finally {
       if (mounted) {
         setState(() => _isGenerating = false);
       }
     }
+  }
+
+  /// Uploads [pdfBytes] and saves its storage reference on the job.
+  Future<void> _uploadPdf(Uint8List pdfBytes, SupabaseService supabase) async {
+    if (mounted) {
+      setState(() {
+        _isUploading = true;
+        _uploadFailed = false;
+      });
+    }
+
+    String? ref;
+    try {
+      ref = await StorageService().uploadPdf(
+        pdfBytes: pdfBytes,
+        propertyId: widget.propertyId,
+        sessionId: widget.sessionId,
+      );
+      if (ref != null) {
+        // Save the storage reference, not a link: links expire, and
+        // StorageService.openableUrl makes a fresh one when needed.
+        await supabase.updateSessionProofPdfUrl(
+          sessionId: widget.sessionId,
+          proofPdfUrl: ref,
+        );
+      }
+    } catch (e) {
+      logger.w('Saving the proof PDF failed: $e');
+      ref = null;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _isUploading = false;
+      _pdfRef = ref;
+      _uploadFailed = ref == null;
+    });
+
+    if (ref != null) {
+      _showMessage('Proof PDF saved to your account.');
+    } else {
+      _showMessage(
+        "Couldn't upload the PDF. You can still share or print it from this screen.",
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _retryUpload() async {
+    final bytes = _lastGeneratedPdfBytes;
+    if (bytes == null || bytes.isEmpty || _isUploading) return;
+    await _uploadPdf(bytes, context.read<SupabaseService>());
   }
 
   Future<void> _openLocalPdfPreview() async {
@@ -643,37 +703,63 @@ class _ExportScreenState extends State<ExportScreen> {
 
     await Printing.layoutPdf(
       onLayout: (format) async => bytes,
-      name: 'spraymap_${widget.sessionId}.pdf',
+      name: _pdfFileName,
     );
   }
 
-  void _copyPdfUrl(String url) {
-    Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('PDF link copied to clipboard!'),
-        duration: Duration(seconds: 2),
-      ),
-    );
+  Future<void> _shareLocalPdf() async {
+    final bytes = _lastGeneratedPdfBytes;
+    if (bytes == null || bytes.isEmpty) return;
+
+    try {
+      await Printing.sharePdf(bytes: bytes, filename: _pdfFileName);
+    } catch (e) {
+      logger.w('Sharing the PDF failed: $e');
+      _showMessage("Couldn't open the share menu. Please try again.",
+          isError: true);
+    }
   }
 
-  Future<void> _launchPdfUrl(String url) async {
-    if (await canLaunchUrl(Uri.parse(url))) {
-      await launchUrl(Uri.parse(url));
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not open PDF link'),
-            backgroundColor: Colors.red,
-          ),
-        );
+  Future<void> _copyPdfLink() async {
+    final ref = _pdfRef;
+    if (ref == null) return;
+    const sevenDays = 7 * 24 * 60 * 60;
+    final url =
+        await StorageService.openableUrl(ref, expiresInSeconds: sevenDays);
+    if (url == null) {
+      _showMessage("Couldn't make a link. Check your connection and try again.",
+          isError: true);
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    _showMessage('Link copied. It works for 7 days.');
+  }
+
+  Future<void> _openSavedPdf() async {
+    final ref = _pdfRef;
+    if (ref == null) return;
+    final url = await StorageService.openableUrl(ref);
+    final uri = url == null ? null : Uri.tryParse(url);
+    var opened = false;
+    if (uri != null) {
+      try {
+        opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      } catch (e) {
+        logger.w('Opening the saved PDF failed: $e');
       }
+    }
+    if (!opened) {
+      _showMessage("Couldn't open the PDF. Check your connection and try again.",
+          isError: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final overlap = widget.overlapPercent;
+    final savings = widget.potentialSavings;
+    final savedSignature = _savedSignatureBytes;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Export Proof')),
       body: SingleChildScrollView(
@@ -695,6 +781,22 @@ class _ExportScreenState extends State<ExportScreen> {
                         'Distance: ${widget.distance.toStringAsFixed(2)} miles'),
                     const SizedBox(height: 8),
                     Text('Points: ${widget.paths.length}'),
+                    if (overlap != null || savings != null) ...[
+                      const SizedBox(height: 12),
+                      if (overlap != null)
+                        Text('Overlap: ${overlap.toStringAsFixed(1)}%'),
+                      if (savings != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Possible savings with less overlap: \$${savings.toStringAsFixed(2)}',
+                        ),
+                      ],
+                      const SizedBox(height: 4),
+                      Text(
+                        'For you only. Overlap and savings are not shown on the client PDF.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -742,53 +844,69 @@ class _ExportScreenState extends State<ExportScreen> {
                     const SizedBox(height: 6),
                     if (_isLoadingSavedSignature)
                       const LinearProgressIndicator(minHeight: 2)
-                    else
+                    else ...[
+                      if (savedSignature != null) ...[
+                        Row(
+                          children: [
+                            Container(
+                              height: 48,
+                              width: 120,
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                border:
+                                    Border.all(color: Colors.grey.shade300),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Image.memory(
+                                savedSignature,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _toggleSavedSignature,
+                                icon: Icon(
+                                  _useSavedSignature
+                                      ? Icons.check_circle
+                                      : Icons.person_pin_outlined,
+                                ),
+                                label: Text(
+                                  _useSavedSignature
+                                      ? 'Using saved signature'
+                                      : 'Use my saved signature',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
                           OutlinedButton.icon(
-                            onPressed: _savedSignatureBytes == null
-                                ? null
-                                : () {
-                                    setState(() {
-                                      _useSavedSignature = true;
-                                      if (_applicatorNameController.text
-                                              .trim()
-                                              .isEmpty &&
-                                          (_savedApplicatorName
-                                                  ?.trim()
-                                                  .isNotEmpty ??
-                                              false)) {
-                                        _applicatorNameController.text =
-                                            _savedApplicatorName!.trim();
-                                      }
-                                    });
-                                  },
-                            icon: const Icon(Icons.person_pin_outlined),
-                            label: const Text('Use Saved Signature'),
-                          ),
-                          OutlinedButton.icon(
                             onPressed: _saveCurrentSignatureProfile,
                             icon: const Icon(Icons.save_outlined),
-                            label: const Text('Save as Profile'),
+                            label: const Text('Save signature'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: _savedSignatureBytes == null
+                            onPressed: savedSignature == null
                                 ? null
                                 : _clearSavedSignatureProfile,
                             icon: const Icon(Icons.delete_outline),
-                            label: const Text('Clear Saved'),
+                            label: const Text('Delete saved'),
                           ),
                         ],
                       ),
-                    if (_savedSignatureBytes != null)
+                    ],
+                    if (savedSignature != null && _useSavedSignature)
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(
-                          _useSavedSignature
-                              ? 'Saved signature will be used if no new signature is drawn.'
-                              : 'Saved signature is available.',
+                          'Your saved signature goes on this PDF unless you draw a new one above. Tap the button again to stop using it.',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),
@@ -811,62 +929,82 @@ class _ExportScreenState extends State<ExportScreen> {
                               AlwaysStoppedAnimation<Color>(Colors.white),
                         ),
                       )
-                    : const Text('Generate PDF'),
+                    : Text(_success ? 'Create PDF again' : 'Create PDF'),
               ),
             ),
-            if (_success)
+            if (_success && _lastGeneratedPdfBytes != null)
               Padding(
                 padding: const EdgeInsets.only(top: 16),
-                child: Container(
-                  color: Colors.green[50],
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'PDF Generated Successfully!',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 12),
-                      if (_lastGeneratedPdfBytes != null) ...[
-                        ElevatedButton.icon(
-                          onPressed: _openLocalPdfPreview,
-                          icon: const Icon(Icons.picture_as_pdf_outlined),
-                          label: const Text('View PDF (Offline/Local)'),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Your PDF is ready',
+                          style: TextStyle(fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(height: 8),
-                        if (_pdfUrl != null) ...[
-                          const Text('Proof stored in Supabase Storage:'),
-                          const SizedBox(height: 8),
-                          Container(
-                            color: Colors.white,
-                            padding: const EdgeInsets.all(12),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Text(
-                                _pdfUrl!,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontFamily: 'monospace',
-                                ),
+                        if (_isUploading)
+                          const Row(
+                            children: [
+                              SizedBox(
+                                height: 16,
+                                width: 16,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
                               ),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          ElevatedButton.icon(
-                            onPressed: () => _launchPdfUrl(_pdfUrl!),
-                            icon: const Icon(Icons.open_in_new),
-                            label: const Text('View PDF'),
+                              SizedBox(width: 8),
+                              Expanded(
+                                child: Text('Saving a copy to your account...'),
+                              ),
+                            ],
+                          )
+                        else if (_pdfRef != null)
+                          const Text('A copy is saved with this job.')
+                        else if (_uploadFailed) ...[
+                          const Text(
+                            "Couldn't upload the PDF. You can still share or print it from this screen.",
                           ),
                           const SizedBox(height: 8),
-                          ElevatedButton.icon(
-                            onPressed: () => _copyPdfUrl(_pdfUrl!),
-                            icon: const Icon(Icons.copy),
-                            label: const Text('Copy Link'),
+                          OutlinedButton.icon(
+                            onPressed: _retryUpload,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry upload'),
                           ),
                         ],
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ElevatedButton.icon(
+                              onPressed: _openLocalPdfPreview,
+                              icon: const Icon(Icons.print_outlined),
+                              label: const Text('View or print'),
+                            ),
+                            ElevatedButton.icon(
+                              onPressed: _shareLocalPdf,
+                              icon: const Icon(Icons.share_outlined),
+                              label: const Text('Share PDF'),
+                            ),
+                            if (_pdfRef != null) ...[
+                              OutlinedButton.icon(
+                                onPressed: _openSavedPdf,
+                                icon: const Icon(Icons.open_in_new),
+                                label: const Text('Open saved copy'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: _copyPdfLink,
+                                icon: const Icon(Icons.link),
+                                label: const Text('Copy link'),
+                              ),
+                            ],
+                          ],
+                        ),
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),

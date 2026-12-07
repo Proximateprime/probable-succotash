@@ -4,18 +4,26 @@ class TrackingPath {
   final double? accuracy;
   final DateTime timestamp;
 
+  /// True when this point starts a new stretch of path, for example after a
+  /// pause or a GPS gap. The hop from the previous point into this one is not
+  /// real travel, so it is left out of distance and coverage.
+  final bool segmentStart;
+
   TrackingPath({
     required this.latitude,
     required this.longitude,
     this.accuracy,
     required this.timestamp,
+    this.segmentStart = false,
   });
 
   Map<String, dynamic> toJson() => {
     'latitude': latitude,
     'longitude': longitude,
     'accuracy': accuracy,
-    'timestamp': timestamp.toIso8601String(),
+    'timestamp': timestamp.toUtc().toIso8601String(),
+    // Only written when true so older readers and stored rows stay unchanged.
+    if (segmentStart) 'segment_start': true,
   };
 
   static TrackingPath fromJson(Map<String, dynamic> json) {
@@ -23,7 +31,8 @@ class TrackingPath {
       latitude: (json['latitude'] as num).toDouble(),
       longitude: (json['longitude'] as num).toDouble(),
       accuracy: (json['accuracy'] as num?)?.toDouble(),
-      timestamp: DateTime.parse(json['timestamp'] as String),
+      timestamp: DateTime.parse(json['timestamp'] as String).toLocal(),
+      segmentStart: json['segment_start'] == true,
     );
   }
 }
@@ -42,7 +51,7 @@ class CoveragePolygon {
   Map<String, dynamic> toJson() => {
     'coordinates': coordinates,
     'swath_width': swathWidth,
-    'created_at': createdAt.toIso8601String(),
+    'created_at': createdAt.toUtc().toIso8601String(),
   };
 
   static CoveragePolygon fromJson(Map<String, dynamic> json) {
@@ -53,7 +62,7 @@ class CoveragePolygon {
         )
       ),
       swathWidth: (json['swath_width'] as num).toDouble(),
-      createdAt: DateTime.parse(json['created_at'] as String),
+      createdAt: DateTime.parse(json['created_at'] as String).toLocal(),
     );
   }
 }
@@ -107,8 +116,8 @@ class TrackingSession {
     'id': id,
     'property_id': propertyId,
     'user_id': userId,
-    'start_time': startTime.toIso8601String(),
-    'end_time': endTime?.toIso8601String(),
+    'start_time': startTime.toUtc().toIso8601String(),
+    'end_time': endTime?.toUtc().toIso8601String(),
     'coverage_percent': coveragePercent,
     'paths': paths.map((p) => p.toJson()).toList(),
     'proof_pdf_url': proofPdfUrl,
@@ -122,7 +131,7 @@ class TrackingSession {
     'overlap_threshold': overlapThreshold,
     'partial_completion_reason': partialCompletionReason,
     'checklist_data': checklistData,
-    'created_at': createdAt.toIso8601String(),
+    'created_at': createdAt.toUtc().toIso8601String(),
   };
 
   static TrackingSession fromJson(Map<String, dynamic> json) {
@@ -130,8 +139,10 @@ class TrackingSession {
       id: json['id'] as String,
       propertyId: json['property_id'] as String,
       userId: json['user_id'] as String,
-      startTime: DateTime.parse(json['start_time'] as String),
-      endTime: json['end_time'] != null ? DateTime.parse(json['end_time'] as String) : null,
+      startTime: DateTime.parse(json['start_time'] as String).toLocal(),
+      endTime: json['end_time'] != null
+          ? DateTime.parse(json['end_time'] as String).toLocal()
+          : null,
       coveragePercent: (json['coverage_percent'] as num?)?.toDouble(),
       paths: (json['paths'] as List?)?.map((p) => TrackingPath.fromJson(p as Map<String, dynamic>)).toList() ?? [],
       proofPdfUrl: json['proof_pdf_url'] as String?,
@@ -147,7 +158,9 @@ class TrackingSession {
       checklistData: json['checklist_data'] is Map
           ? Map<String, dynamic>.from(json['checklist_data'] as Map)
           : null,
-      createdAt: DateTime.parse(json['created_at'] as String? ?? DateTime.now().toIso8601String()),
+      createdAt: json['created_at'] is String
+          ? DateTime.parse(json['created_at'] as String).toLocal()
+          : DateTime.now(),
     );
   }
 }

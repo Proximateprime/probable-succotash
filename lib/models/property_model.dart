@@ -53,7 +53,99 @@ class Property {
   bool hasOrthomosaic() => orthomosaicUrl != null && orthomosaicUrl!.isNotEmpty;
   bool hasExclusionZones() =>
       exclusionZones != null && exclusionZones!.isNotEmpty;
-  bool hasOuterBoundary() => outerBoundary != null;
+
+  /// True when an outer boundary polygon with at least one ring is stored.
+  bool hasOuterBoundary() {
+    final boundary = outerBoundary;
+    if (boundary == null) return false;
+    final coordinates = boundary['coordinates'];
+    return coordinates is List && coordinates.isNotEmpty;
+  }
+
+  /// True when the property has any geometry we can draw zones or a path on:
+  /// an imported map or a walked, boxed or tapped outer boundary.
+  bool hasDrawableArea() => hasMapData() || hasOuterBoundary();
+
+  /// Outward buffer (feet) already baked into the stored outer boundary.
+  ///
+  /// Reads the column when present, otherwise the value kept inside the
+  /// boundary GeoJSON under `properties.buffer_feet`.
+  double get resolvedOuterBoundaryBufferFeet {
+    if (outerBoundaryBufferFeet != null) return outerBoundaryBufferFeet!;
+    final props = outerBoundary?['properties'];
+    if (props is Map) {
+      final value = props['buffer_feet'];
+      if (value is num) return value.toDouble();
+    }
+    return 0.0;
+  }
+
+  static const Object _keep = Object();
+
+  /// Returns a copy with the given fields replaced. Nullable fields that may
+  /// need to be cleared take `Object?` so passing `null` clears them, while
+  /// leaving them out keeps the current value.
+  Property copyWith({
+    String? name,
+    Object? address = _keep,
+    Object? notes = _keep,
+    List<String>? assignedTo,
+    Object? mapGeojson = _keep,
+    Object? orthomosaicUrl = _keep,
+    Object? exclusionZones = _keep,
+    Object? specialZones = _keep,
+    Object? outerBoundary = _keep,
+    Object? boundaryMode = _keep,
+    Object? outerBoundaryBufferFeet = _keep,
+    Object? recommendedPath = _keep,
+    Object? treatmentType = _keep,
+    Object? lastApplication = _keep,
+    Object? frequencyDays = _keep,
+    Object? nextDue = _keep,
+    Object? applicationRatePerAcre = _keep,
+    Object? applicationRateUnit = _keep,
+    Object? chemicalCostPerUnit = _keep,
+    Object? defaultTankCapacityGallons = _keep,
+  }) {
+    T? pick<T>(Object? value, T? current) =>
+        identical(value, _keep) ? current : value as T?;
+
+    return Property(
+      id: id,
+      name: name ?? this.name,
+      address: pick<String>(address, this.address),
+      notes: pick<String>(notes, this.notes),
+      ownerId: ownerId,
+      assignedTo: assignedTo ?? this.assignedTo,
+      mapGeojson: pick<Map<String, dynamic>>(mapGeojson, this.mapGeojson),
+      orthomosaicUrl: pick<String>(orthomosaicUrl, this.orthomosaicUrl),
+      exclusionZones: pick<List<Map<String, dynamic>>>(
+          exclusionZones, this.exclusionZones),
+      specialZones:
+          pick<List<Map<String, dynamic>>>(specialZones, this.specialZones),
+      outerBoundary:
+          pick<Map<String, dynamic>>(outerBoundary, this.outerBoundary),
+      boundaryMode: pick<String>(boundaryMode, this.boundaryMode),
+      outerBoundaryBufferFeet:
+          pick<double>(outerBoundaryBufferFeet, this.outerBoundaryBufferFeet),
+      recommendedPath: identical(recommendedPath, _keep)
+          ? this.recommendedPath
+          : recommendedPath,
+      treatmentType: pick<String>(treatmentType, this.treatmentType),
+      lastApplication: pick<DateTime>(lastApplication, this.lastApplication),
+      frequencyDays: pick<int>(frequencyDays, this.frequencyDays),
+      nextDue: pick<DateTime>(nextDue, this.nextDue),
+      applicationRatePerAcre:
+          pick<double>(applicationRatePerAcre, this.applicationRatePerAcre),
+      applicationRateUnit:
+          pick<String>(applicationRateUnit, this.applicationRateUnit),
+      chemicalCostPerUnit:
+          pick<double>(chemicalCostPerUnit, this.chemicalCostPerUnit),
+      defaultTankCapacityGallons: pick<double>(
+          defaultTankCapacityGallons, this.defaultTankCapacityGallons),
+      createdAt: createdAt,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
