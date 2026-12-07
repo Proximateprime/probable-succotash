@@ -104,15 +104,19 @@ class LandingPage extends StatelessWidget {
 
     return Row(
       children: [
-        Text(
-          'CoverTrack',
-          style: GoogleFonts.roboto(
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
-            color: colorScheme.onSurface,
+        // Expanded so the name shortens instead of overflowing with very
+        // large text on small phones.
+        Expanded(
+          child: Text(
+            'CoverTrack',
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.roboto(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: colorScheme.onSurface,
+            ),
           ),
         ),
-        const Spacer(),
         TextButton(
           onPressed: () {
             Navigator.push(
@@ -229,12 +233,15 @@ class LandingPage extends StatelessWidget {
                           const Icon(Icons.gps_fixed,
                               size: 18, color: Colors.white),
                           const SizedBox(width: 6),
-                          Text(
-                            'Live GPS Coverage Tracking',
-                            style: GoogleFonts.roboto(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
+                          Flexible(
+                            child: Text(
+                              'Live GPS Coverage Tracking',
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.roboto(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],

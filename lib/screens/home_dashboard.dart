@@ -4195,10 +4195,15 @@ class _HomeDashboardState extends State<HomeDashboard> {
           ),
         ),
         title: const Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.spa_outlined),
             SizedBox(width: 8),
-            Text('CoverTrack'),
+            // Flexible so the name shortens instead of overflowing on small
+            // phones, where the action buttons take most of the bar.
+            Flexible(
+              child: Text('CoverTrack', overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
         actions: [

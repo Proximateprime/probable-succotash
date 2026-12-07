@@ -124,6 +124,7 @@ class _BugReportScreenState extends State<BugReportScreen> {
               const SizedBox(height: 24),
               DropdownButtonFormField<BugCategory>(
                 initialValue: _category,
+                isExpanded: true,
                 decoration: const InputDecoration(
                   labelText: 'Category',
                   border: OutlineInputBorder(),
@@ -132,7 +133,7 @@ class _BugReportScreenState extends State<BugReportScreen> {
                     .map(
                       (c) => DropdownMenuItem<BugCategory>(
                         value: c,
-                        child: Text(c.label),
+                        child: Text(c.label, overflow: TextOverflow.ellipsis),
                       ),
                     )
                     .toList(),

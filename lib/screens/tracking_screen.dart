@@ -3625,6 +3625,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                 if (_sprayableZones().isNotEmpty) ...[
                   DropdownButtonFormField<String>(
                     value: _activeZoneSelection,
+                    isExpanded: true,
                     dropdownColor: Colors.black.withValues(alpha: 0.92),
                     style: const TextStyle(color: Colors.white),
                     iconEnabledColor: Colors.white,
@@ -3648,7 +3649,10 @@ class _TrackingScreenState extends State<TrackingScreen>
                       ..._sprayableZones().map(
                         (zone) => DropdownMenuItem<String>(
                           value: zone.id,
-                          child: Text('Spraying ${zone.name}'),
+                          child: Text(
+                            'Spraying ${zone.name}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                     ],
