@@ -1,6 +1,6 @@
 -- 024: make CoverTrack map images (WebODM orthophotos) private.
 --
--- Not applied to the live database yet.
+-- Applied to jarvis-apps on Dec 7 as covertrack_private_map_images.
 --
 -- The ct-orthomosaics bucket was public and the app saved a public link in
 -- ct_properties.orthomosaic_url, so anyone with the link could see a client's
