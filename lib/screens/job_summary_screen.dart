@@ -274,6 +274,8 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                 TextField(
                   controller: _notesController,
                   maxLines: 4,
+                  // Keeps the note to a size that prints cleanly on the PDF.
+                  maxLength: 2000,
                   decoration: const InputDecoration(
                     labelText: 'Notes (optional)',
                     hintText: 'Gate code, weather, anything the client should know',

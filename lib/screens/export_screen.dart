@@ -17,6 +17,7 @@ import '../models/session_model.dart';
 import '../services/storage_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/pdf_text.dart';
 
 class ExportScreen extends StatefulWidget {
   final String sessionId;
@@ -218,7 +219,8 @@ class _ExportScreenState extends State<ExportScreen> {
       }
 
       zones.add(
-        _ExclusionZonePdfInfo(pointCount: firstRing.length, note: note),
+        _ExclusionZonePdfInfo(
+            pointCount: ringCornerCount(firstRing), note: note),
       );
     }
 
@@ -278,7 +280,12 @@ class _ExportScreenState extends State<ExportScreen> {
     path.moveTo(start.dx, start.dy);
     for (final point in widget.paths.skip(1)) {
       final offset = normalize(point);
-      path.lineTo(offset.dx, offset.dy);
+      // A pause or GPS gap is not sprayed ground: lift the pen.
+      if (point.segmentStart) {
+        path.moveTo(offset.dx, offset.dy);
+      } else {
+        path.lineTo(offset.dx, offset.dy);
+      }
     }
 
     canvas.drawPath(
@@ -421,13 +428,18 @@ class _ExportScreenState extends State<ExportScreen> {
       final hasPhoto = storedPhoto.isNotEmpty;
       final jobPhoto = hasPhoto ? await _loadJobPhoto(storedPhoto) : null;
 
+      // A failed fetch must not print as a fact ("Not recorded", "No
+      // exclusion zones"): say it couldn't be loaded instead.
+      final sessionLoaded = session != null;
+      final propertyLoaded = property != null;
+      const couldNotLoad = "Couldn't load, try again with a connection";
       final jobStart = session?.startTime;
       final jobEnd = session?.endTime;
       final productUsed = widget.estimatedChemicalUsed;
       final productUnit = (widget.applicationRateUnit ?? '').trim();
       final partialReason = _textOf(session?.partialCompletionReason);
 
-      final pdf = pw.Document();
+      final pdf = pw.Document(theme: await PdfFonts.theme());
       final createdAt = DateTime.now();
       final heading =
           pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold);
@@ -455,11 +467,11 @@ class _ExportScreenState extends State<ExportScreen> {
                   pw.Text('Job ID: ${_shortId(widget.sessionId)}'),
                   pw.SizedBox(height: 8),
                   pw.Text(
-                    'Job started: ${jobStart == null ? 'Not recorded' : _formatDateTime(jobStart)}',
+                    'Job started: ${jobStart != null ? _formatDateTime(jobStart) : (sessionLoaded ? 'Not recorded' : couldNotLoad)}',
                   ),
                   pw.SizedBox(height: 8),
                   pw.Text(
-                    'Job finished: ${jobEnd == null ? 'Not recorded' : _formatDateTime(jobEnd)}',
+                    'Job finished: ${jobEnd != null ? _formatDateTime(jobEnd) : (sessionLoaded ? 'Not recorded' : couldNotLoad)}',
                   ),
                   pw.SizedBox(height: 8),
                   pw.Text('Report created: ${_formatDateTime(createdAt)}'),
@@ -488,7 +500,7 @@ class _ExportScreenState extends State<ExportScreen> {
                   if (widget.timeTakenSeconds != null) ...[
                     pw.SizedBox(height: 8),
                     pw.Text(
-                      'Time taken: ${_formatDuration(widget.timeTakenSeconds!)}',
+                      'Active time (pauses excluded): ${_formatDuration(widget.timeTakenSeconds!)}',
                     ),
                   ],
                   if (productUsed != null) ...[
@@ -525,34 +537,40 @@ class _ExportScreenState extends State<ExportScreen> {
             pw.SizedBox(height: 20),
             pw.Text('Treatment Checklist', style: heading),
             pw.SizedBox(height: 8),
-            if (hasChecklistAnswers)
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text(
-                    'Covered all intended bare soil: ${_yesNo(checklist['covered_bare_soil'])}',
-                  ),
-                  pw.Text(
-                    'Avoided all green areas: ${_yesNo(checklist['avoided_green_areas'])}',
-                  ),
-                  pw.Text(
-                    'No product left in tank: ${_yesNo(checklist['no_product_left'])}',
-                  ),
-                  if (checklistNotes.isNotEmpty)
-                    pw.Text('Notes: $checklistNotes'),
-                ],
-              )
-            else if (checklistSkipped)
+            if (!sessionLoaded)
+              pw.Text("Couldn't load the checklist for this job.")
+            else if (hasChecklistAnswers) ...[
               pw.Text(
-                'Checklist skipped${checklistNotes.isEmpty ? '' : '. Notes: $checklistNotes'}',
-              )
-            else
+                'Covered all intended bare soil: ${_yesNo(checklist['covered_bare_soil'])}',
+              ),
+              pw.Text(
+                'Avoided all green areas: ${_yesNo(checklist['avoided_green_areas'])}',
+              ),
+              pw.Text(
+                'No product left in tank: ${_yesNo(checklist['no_product_left'])}',
+              ),
+              if (checklistNotes.isNotEmpty) ...[
+                pw.SizedBox(height: 6),
+                pw.Text('Notes:'),
+                for (final paragraph in pdfParagraphs(checklistNotes))
+                  pw.Text(paragraph),
+              ],
+            ] else if (checklistSkipped) ...[
+              pw.Text('Checklist skipped'),
+              if (checklistNotes.isNotEmpty) ...[
+                pw.SizedBox(height: 6),
+                pw.Text('Notes:'),
+                for (final paragraph in pdfParagraphs(checklistNotes))
+                  pw.Text(paragraph),
+              ],
+            ] else
               pw.Text('No checklist was saved.'),
             if (summaryNotes.isNotEmpty || hasPhoto) ...[
               pw.SizedBox(height: 20),
               pw.Text('Job Summary Notes', style: heading),
               pw.SizedBox(height: 8),
-              if (summaryNotes.isNotEmpty) pw.Text('Notes: $summaryNotes'),
+              for (final paragraph in pdfParagraphs(summaryNotes))
+                pw.Text(paragraph),
               if (jobPhoto != null) ...[
                 pw.SizedBox(height: 8),
                 pw.Container(
@@ -568,7 +586,9 @@ class _ExportScreenState extends State<ExportScreen> {
             pw.SizedBox(height: 20),
             pw.Text('Exclusion Zones', style: heading),
             pw.SizedBox(height: 8),
-            if (exclusionZoneInfos.isEmpty)
+            if (!propertyLoaded)
+              pw.Text("Couldn't load the exclusion zones for this property.")
+            else if (exclusionZoneInfos.isEmpty)
               pw.Text('No exclusion zones recorded.')
             else
               pw.Column(
@@ -578,7 +598,7 @@ class _ExportScreenState extends State<ExportScreen> {
                     pw.Padding(
                       padding: const pw.EdgeInsets.only(bottom: 6),
                       child: pw.Text(
-                        'Zone ${i + 1}: ${exclusionZoneInfos[i].pointCount} points. Note: ${exclusionZoneInfos[i].note ?? 'No note'}',
+                        'Zone ${i + 1}: ${exclusionZoneInfos[i].pointCount} corners. Note: ${exclusionZoneInfos[i].note ?? 'No note'}',
                       ),
                     ),
                 ],
