@@ -31,7 +31,6 @@ import '../utils/session_stats.dart';
 import '../widgets/app_ui.dart';
 import 'export_screen.dart';
 import 'job_summary_screen.dart';
-import '../constants/db_names.dart';
 
 /// Why the GPS stream can't run: location turned off or permission missing.
 enum _LocationIssue { servicesOff, permissionDenied, permissionBlocked }
@@ -1660,35 +1659,14 @@ class _TrackingScreenState extends State<TrackingScreen>
     await _positionStream?.cancel();
     await _stopRawGnssCapture();
 
+    // The local copy is removed only once the server row is cleared, so an
+    // offline abandon can't leave an "In progress" job on the server.
+    var cleared = false;
     try {
-      await OfflineSessionService().removePendingSession(widget.sessionId);
+      cleared = await OfflineSessionService()
+          .abandonSession(supabase, widget.sessionId);
     } catch (_) {
-      // Ignore local queue cleanup failures.
-    }
-
-    var deleted = false;
-    try {
-      final rows = await supabase.client
-          .from(DbNames.trackingSessions)
-          .delete()
-          .eq('id', widget.sessionId)
-          .select('id');
-      deleted = rows.isNotEmpty;
-    } catch (_) {
-      // Fall through to the update below.
-    }
-
-    if (!deleted) {
-      // Delete failed or wasn't allowed: close the job out instead so it
-      // doesn't stay "in progress" forever.
-      try {
-        await supabase.client.from(DbNames.trackingSessions).update({
-          'end_time': DateTime.now().toUtc().toIso8601String(),
-          'partial_completion_reason': 'abandoned',
-        }).eq('id', widget.sessionId);
-      } catch (_) {
-        // Nothing more to do offline; the local copy is already removed.
-      }
+      // The job stays hidden here and a later sync clears it.
     }
 
     if (!mounted) return;
@@ -1696,7 +1674,11 @@ class _TrackingScreenState extends State<TrackingScreen>
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
-      AppSnackBar.success('Job abandoned'),
+      cleared
+          ? AppSnackBar.success('Job abandoned')
+          : AppSnackBar.info(
+              'Job removed from this phone. It will be cleared from your '
+              'account when you\'re back online.'),
     );
 
     Navigator.of(context).popUntil((route) => route.isFirst);

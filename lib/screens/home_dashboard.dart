@@ -73,9 +73,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
   int _selectedIndex = 0;
   bool _isLoading = true;
   String? _loadError;
+  // True once the dashboard has loaded; a later failed refresh keeps showing
+  // that data instead of the error screen.
+  bool _hasLoadedData = false;
   bool _isSyncingPendingSessions = false;
   int _pendingSessionCount = 0;
   int _failedSessionCount = 0;
+  // Jobs abandoned offline that still need clearing from the server.
+  int _abandonPendingCount = 0;
   Timer? _pendingSyncTimer;
   bool _isOfflineMode = false;
   final Connectivity _connectivity = Connectivity();
@@ -178,9 +183,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         if (!mounted) return;
         setState(() => _isOfflineMode = !connectedNow);
 
-        if (wasOffline &&
-            connectedNow &&
-            (_pendingSessionCount > 0 || _failedSessionCount > 0)) {
+        if (wasOffline && connectedNow && _hasLocalSyncWork) {
           await _syncPendingSessions(silent: true);
         }
       });
@@ -240,12 +243,20 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
       final tierKey = _normalizedTier(refreshedProfile);
       if (tierKey == 'corporate' && role != 'worker') {
-        teamWorkers = await supabase.fetchTeamWorkers(userId);
-        teamSessionsByWorker = await supabase.fetchTeamSessions(
-          userId,
-          dateFrom: DateTime(2000),
-          dateTo: DateTime.now(),
-        );
+        // The team summary is extra: if it fails, keep what was shown before
+        // rather than blocking the whole dashboard.
+        try {
+          teamWorkers = await supabase.fetchTeamWorkers(userId);
+          teamSessionsByWorker = await supabase.fetchTeamSessions(
+            userId,
+            dateFrom: DateTime(2000),
+            dateTo: DateTime.now(),
+          );
+        } catch (e) {
+          logger.w('Team summary not refreshed: $e');
+          teamWorkers = _teamWorkers;
+          teamSessionsByWorker = _teamSessionsByWorker;
+        }
       }
 
       if (!mounted) return;
@@ -259,6 +270,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         _totalAcresTracked = _calculateTotalAcres(sessions);
         _isLoading = false;
         _loadError = null;
+        _hasLoadedData = true;
       });
 
       // has_seen_onboarding == true means "still needs the tutorial".
@@ -274,6 +286,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
     } catch (e) {
       logger.e('Load dashboard error: $e');
       if (!mounted) return;
+      if (_hasLoadedData) {
+        // Keep the last good data on screen.
+        setState(() => _isLoading = false);
+        _showSnackBar(AppSnackBar.warning(
+            'Could not refresh your dashboard. Check your connection and try again.'));
+        return;
+      }
       setState(() {
         _isLoading = false;
         _loadError = e.toString();
@@ -343,14 +362,23 @@ class _HomeDashboardState extends State<HomeDashboard> {
     await _showOnboarding(isFirstLogin: false);
   }
 
+  bool get _hasLocalSyncWork =>
+      _pendingSessionCount > 0 ||
+      _failedSessionCount > 0 ||
+      _abandonPendingCount > 0;
+
   Future<void> _loadPendingSessionCount() async {
     final offline = OfflineSessionService();
-    final pending = await offline.getPendingCount();
-    final failed = await offline.getFailedCount();
+    // A shared phone can hold jobs from other accounts; count only ours.
+    final userId = context.read<SupabaseService>().currentUserId;
+    final pending = await offline.getPendingCount(userId: userId);
+    final failed = await offline.getFailedCount(userId: userId);
+    final abandoned = await offline.getAbandonPendingCount(userId: userId);
     if (!mounted) return;
     setState(() {
       _pendingSessionCount = pending;
       _failedSessionCount = failed;
+      _abandonPendingCount = abandoned;
     });
   }
 
@@ -358,9 +386,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
     _pendingSyncTimer?.cancel();
     _pendingSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
-      if (!_isOfflineMode &&
-          (_pendingSessionCount > 0 || _failedSessionCount > 0) &&
-          !_isSyncingPendingSessions) {
+      if (!_isOfflineMode && _hasLocalSyncWork && !_isSyncingPendingSessions) {
         _syncPendingSessions(silent: true);
       }
     });
@@ -428,13 +454,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
     setState(() => _isOfflineMode = !online);
 
     if (!online) return;
-    if (_pendingSessionCount == 0 && _failedSessionCount == 0) return;
+    if (!_hasLocalSyncWork) return;
     await _syncPendingSessions(silent: true);
   }
 
   Future<void> _retryFailedSessions() async {
     final offline = OfflineSessionService();
-    final requeued = await offline.retryFailedSessions();
+    final requeued = await offline.retryFailedSessions(
+        userId: context.read<SupabaseService>().currentUserId);
     if (requeued > 0) {
       await _loadPendingSessionCount();
       await _syncPendingSessions();
@@ -943,7 +970,15 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
   Future<void> _resumeLastSessionAction() async {
     try {
-      final pending = await OfflineSessionService().getPendingSessions();
+      // Only this account's drafts: a shared phone can hold another
+      // account's unfinished job.
+      final userId = context.read<SupabaseService>().currentUserId;
+      if (userId == null) {
+        _showSnackBar(AppSnackBar.info('No unfinished local session found.'));
+        return;
+      }
+      final pending =
+          await OfflineSessionService().getPendingSessions(userId: userId);
       final unfinished = pending.where((entry) {
         final hasEnd =
             (entry['end_time']?.toString().trim().isNotEmpty ?? false);
@@ -4323,6 +4358,17 @@ class _HomeDashboardState extends State<HomeDashboard> {
                             },
                             icon: const Icon(Icons.refresh),
                             label: const Text('Retry'),
+                          ),
+                          const SizedBox(height: 8),
+                          // A job saved on this phone can still be resumed
+                          // while the dashboard can't load (offline).
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(120, 48),
+                            ),
+                            onPressed: _resumeLastSessionAction,
+                            icon: const Icon(Icons.playlist_play_outlined),
+                            label: const Text('Resume last job'),
                           ),
                         ],
                       ),
