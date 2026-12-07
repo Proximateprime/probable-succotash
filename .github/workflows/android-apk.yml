@@ -1,11 +1,8 @@
 name: Build Android APK
 
 # Builds an installable CoverTrack APK on GitHub's servers, so no Android SDK
-# is needed on your own computer. Download it from the run's "Artifacts" box,
-# or, for a published GitHub release, from the release's Assets list.
+# is needed on your own computer. Download it from the run's "Artifacts" box.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
   pull_request:
     paths:
@@ -25,8 +22,7 @@ on:
       - '.github/workflows/android-apk.yml'
 
 permissions:
-  # write is needed only to attach the APK to a published release.
-  contents: write
+  contents: read
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -75,13 +71,3 @@ jobs:
           name: covertrack-apk
           path: covertrack-*.apk
           retention-days: 30
-
-      - name: Attach APK to the release
-        # Only runs for a published release. The fixed name keeps the
-        # download link stable: releases/download/<tag>/covertrack.apk
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cp covertrack-*.apk covertrack.apk
-          gh release upload "${{ github.event.release.tag_name }}" covertrack.apk --clobber --repo "${{ github.repository }}"
