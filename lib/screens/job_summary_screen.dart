@@ -223,7 +223,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Job Summary'),
+          title: const Text('Job summary'),
         ),
         body: SafeArea(
           child: SingleChildScrollView(
@@ -249,6 +249,8 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                   ),
                 Text(
                   widget.propertyName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context)
                       .textTheme
                       .headlineSmall
@@ -256,18 +258,18 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                 ),
                 const SizedBox(height: 14),
                 _line('Acres covered', widget.acresCovered.toStringAsFixed(2)),
-                _line('Coverage %', '${widget.coveragePercent.toStringAsFixed(1)}%'),
+                _line('Coverage', '${widget.coveragePercent.toStringAsFixed(1)}%'),
                 _line('Time taken', _formatDuration(widget.timeTakenSeconds)),
-                _line('Estimated overlap %', '${widget.overlapPercent.toStringAsFixed(1)}%'),
+                _line('Overlap (estimate)', '${widget.overlapPercent.toStringAsFixed(1)}%'),
                 _line(
-                  'Estimated chemical used',
+                  'Product used (estimate)',
                   widget.estimatedChemicalUsed == null
                       ? 'Unavailable'
                       : '${widget.estimatedChemicalUsed!.toStringAsFixed(2)} ${widget.applicationRateUnit}',
                 ),
                 if (widget.overlapPercent > 15 && potential != null)
                   _line(
-                    'Potential savings opportunity',
+                    'Possible savings with less overlap',
                     '~\$${potential.toStringAsFixed(2)}',
                   ),
                 const SizedBox(height: 18),
@@ -293,7 +295,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.add_a_photo_outlined),
-                  label: Text(_photoRef == null ? 'Add Photo' : 'Change Photo'),
+                  label: Text(_photoRef == null ? 'Add photo' : 'Change photo'),
                 ),
                 if (_photoPreview != null)
                   Padding(
@@ -327,7 +329,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                                   _result(generatePdf: true, discard: false),
                                 );
                               },
-                        child: const Text('Generate PDF'),
+                        child: const Text('Create PDF'),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -367,7 +369,10 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          Text(value),
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
         ],
       ),
     );

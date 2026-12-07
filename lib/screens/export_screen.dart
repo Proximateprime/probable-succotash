@@ -131,7 +131,7 @@ class _ExportScreenState extends State<ExportScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('Draw a signature before saving profile.')),
+            content: Text('Draw your signature first, then tap Save signature.')),
       );
       return;
     }
@@ -173,7 +173,7 @@ class _ExportScreenState extends State<ExportScreen> {
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Saved signature profile removed.')),
+      const SnackBar(content: Text('Saved signature deleted.')),
     );
   }
 
@@ -781,7 +781,7 @@ class _ExportScreenState extends State<ExportScreen> {
     final savedSignature = _savedSignatureBytes;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Export Proof')),
+      appBar: AppBar(title: const Text('PDF proof')),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -793,14 +793,18 @@ class _ExportScreenState extends State<ExportScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Property: ${widget.propertyName}'),
+                    Text(
+                      'Property: ${widget.propertyName}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     const SizedBox(height: 8),
                     Text('Coverage: ${widget.coverage.toStringAsFixed(1)}%'),
                     const SizedBox(height: 8),
                     Text(
                         'Distance: ${widget.distance.toStringAsFixed(2)} miles'),
                     const SizedBox(height: 8),
-                    Text('Points: ${widget.paths.length}'),
+                    Text('GPS points: ${widget.paths.length}'),
                     if (overlap != null || savings != null) ...[
                       const SizedBox(height: 12),
                       if (overlap != null)
@@ -829,14 +833,14 @@ class _ExportScreenState extends State<ExportScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Applicator Signature',
+                      'Applicator signature',
                       style: TextStyle(fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 10),
                     TextField(
                       controller: _applicatorNameController,
                       decoration: const InputDecoration(
-                        labelText: 'Applicator Name (optional)',
+                        labelText: 'Applicator name (optional)',
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -858,7 +862,7 @@ class _ExportScreenState extends State<ExportScreen> {
                       child: TextButton.icon(
                         onPressed: _signatureController.clear,
                         icon: const Icon(Icons.clear),
-                        label: const Text('Clear Signature'),
+                        label: const Text('Clear signature'),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -940,14 +944,22 @@ class _ExportScreenState extends State<ExportScreen> {
               child: ElevatedButton(
                 onPressed: _isGenerating ? null : _generatePdf,
                 child: _isGenerating
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor:
-                              AlwaysStoppedAnimation<Color>(Colors.white),
-                        ),
+                    ? const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 12),
+                          Flexible(
+                            child: Text(
+                              'Making your PDF...',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       )
                     : Text(_success ? 'Create PDF again' : 'Create PDF'),
               ),

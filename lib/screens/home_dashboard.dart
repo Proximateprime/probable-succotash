@@ -403,7 +403,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       if (!silent && mounted) {
         _showSnackBar(
           AppSnackBar.warning(
-            'Offline mode is active. Connect to the internet to sync pending sessions.',
+            "You're offline. Connect to the internet to sync your saved jobs.",
           ),
         );
       }
@@ -434,13 +434,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
         _showSnackBar(
           report.syncedCount > 0
               ? AppSnackBar.success(
-                  'Synced ${report.syncedCount} session${report.syncedCount == 1 ? '' : 's'}. ${report.pendingCount} queued, ${report.failedCount} failed.',
+                  'Synced ${report.syncedCount} job${report.syncedCount == 1 ? '' : 's'}. ${report.pendingCount} waiting, ${report.failedCount} failed.',
                 )
               : (report.pendingCount > 0 || report.failedCount > 0
                   ? AppSnackBar.warning(
-                      'No sessions synced. ${report.pendingCount} queued, ${report.failedCount} failed. Try again on a stronger connection.',
+                      'No jobs synced. ${report.pendingCount} waiting, ${report.failedCount} failed. Try again on a stronger connection.',
                     )
-                  : AppSnackBar.info('No pending sessions to sync.')),
+                  : AppSnackBar.info('No jobs waiting to sync.')),
         );
       }
     } catch (e) {
@@ -474,7 +474,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       await _loadPendingSessionCount();
       await _syncPendingSessions();
     } else if (mounted) {
-      _showSnackBar(AppSnackBar.info('No failed sessions to retry.'));
+      _showSnackBar(AppSnackBar.info('No failed jobs to retry.'));
     }
   }
 
@@ -680,7 +680,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   children: [
                     ListTile(
                       dense: true,
-                      title: Text('Tap Quick Setup - Walk Perimeter or Import Drone Map on any property card.'),
+                      title: Text('Open a property and tap Quick setup to walk the edge, or import a drone map.'),
                     ),
                   ],
                 ),
@@ -688,11 +688,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   tilePadding: EdgeInsets.zero,
                   childrenPadding: EdgeInsets.only(bottom: 8),
                   leading: Icon(Icons.tune_outlined),
-                  title: Text('What is Reach Mode?'),
+                  title: Text('What is Side spray?'),
                   children: [
                     ListTile(
                       dense: true,
-                      title: Text('Toggle Reach Mode to spray edges, bushes, and fences from the side without walking directly alongside them.'),
+                      title: Text('Turn on Side spray to count spray on edges, bushes and fences from the side without walking right along them.'),
                     ),
                   ],
                 ),
@@ -704,7 +704,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   children: [
                     ListTile(
                       dense: true,
-                      title: Text('Enable Spot Treatment mode, then tap Mark Spot to pin targeted applications on the map.'),
+                      title: Text('Turn on Spot Treatment, then tap Mark spot to pin each treated spot on the map.'),
                     ),
                   ],
                 ),
@@ -716,7 +716,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   children: [
                     ListTile(
                       dense: true,
-                      title: Text('Tracking sessions save locally and sync automatically when you are back online.'),
+                      title: Text('Jobs save on your phone and sync when you are back online.'),
                     ),
                   ],
                 ),
@@ -982,7 +982,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       // account's unfinished job.
       final userId = context.read<SupabaseService>().currentUserId;
       if (userId == null) {
-        _showSnackBar(AppSnackBar.info('No unfinished local session found.'));
+        _showSnackBar(AppSnackBar.info('No unfinished job on this phone.'));
         return;
       }
       final pending =
@@ -994,7 +994,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       }).toList();
 
       if (unfinished.isEmpty) {
-        _showSnackBar(AppSnackBar.info('No unfinished local session found.'));
+        _showSnackBar(AppSnackBar.info('No unfinished job on this phone.'));
         return;
       }
 
@@ -1010,7 +1010,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       final propertyId = latest['property_id']?.toString();
       final sessionId = latest['id']?.toString();
       if (propertyId == null || sessionId == null) {
-        _showSnackBar(AppSnackBar.warning('Draft session data is incomplete.'));
+        _showSnackBar(AppSnackBar.warning("That unfinished job can't be opened. Part of it is missing."));
         return;
       }
 
@@ -1056,7 +1056,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       );
       await _loadData();
     } catch (_) {
-      _showSnackBar(AppSnackBar.error('Could not resume the last session.'));
+      _showSnackBar(AppSnackBar.error('Could not resume your last job. Please try again.'));
     }
   }
 
@@ -1782,7 +1782,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       isActive: (_teamSessionsByWorker[worker.id] ?? []).any(
                           (s) => now.difference(s.startTime).inHours <= 24),
                       subtitle:
-                          '${(_teamSessionsByWorker[worker.id] ?? []).length} sessions',
+                          '${(_teamSessionsByWorker[worker.id] ?? []).length} jobs',
                       assignedCount: _properties
                           .where((p) => p.assignedTo.contains(worker.id))
                           .length,
@@ -2531,7 +2531,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     subtitle:
                         'Import your first map to unlock tracking and coverage proof.',
                     icon: Icons.map_outlined,
-                    actionLabel: 'Add New Map',
+                    actionLabel: 'Add new map',
                     onAction: _handleAddMapPressed,
                   )
                 else ...[
@@ -2553,10 +2553,16 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   const SizedBox(height: 12),
                   Text(
                     property.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
-                  Text(property.address ?? 'No address'),
+                  Text(
+                    property.address ?? 'No address',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   const SizedBox(height: 12),
                   AppPrimaryButton(
                     label: 'Open property',
@@ -2566,7 +2572,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   if (_sessionsForProperty(property.id).isEmpty) ...[
                     const SizedBox(height: 10),
                     const Text(
-                        'No jobs yet. Open the property and tap Start to begin.'),
+                        'No jobs yet. Open the property and tap Start tracking.'),
                   ],
                 ],
               ],
@@ -2684,15 +2690,15 @@ class _HomeDashboardState extends State<HomeDashboard> {
             final cards = [
               _buildInteractiveQuickActionCard(
                 id: 'solo_start_tracking',
-                title: 'Start New Tracking',
-                subtitle: 'Begin job on a property',
+                title: 'Start a job',
+                subtitle: 'Pick a property and start tracking',
                 icon: Icons.play_circle_outline_rounded,
                 color: _greenPrimary,
                 onTap: _startTrackingAction,
               ),
               _buildInteractiveQuickActionCard(
                 id: 'solo_add_map',
-                title: 'Add New Map',
+                title: 'Add new map',
                 subtitle: 'Import drone footage',
                 icon: Icons.map_outlined,
                 color: _blueAccent,
@@ -2703,8 +2709,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
               ),
               _buildInteractiveQuickActionCard(
                 id: 'solo_resume_last',
-                title: 'Resume Last Session',
-                subtitle: 'Continue unfinished local draft',
+                title: 'Resume last job',
+                subtitle: 'Pick up an unfinished job on this phone',
                 icon: Icons.playlist_play_outlined,
                 color: const Color(0xFFFF9800),
                 onTap: _resumeLastSessionAction,
@@ -2717,7 +2723,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 color: Colors.teal,
                 onTap: () => setState(() => _selectedIndex = 2),
                 child: recent.isEmpty
-                    ? const Text('No jobs yet - start tracking!')
+                    ? const Text('No jobs yet. Open a property and tap Start tracking.')
                     : Column(
                         children: recent.take(4).map((session) {
                           return Padding(
@@ -2781,7 +2787,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 if (_allSessions.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 8),
-                    child: Text('No jobs yet - start tracking!'),
+                    child: Text('No jobs yet. Open a property and tap Start tracking.'),
                   ),
                 Row(
                   children: [
@@ -2830,7 +2836,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
             subtitle:
                 'Large Land view unlocks once your first property map is imported.',
             icon: Icons.map_outlined,
-            actionLabel: 'Add New Map',
+            actionLabel: 'Add new map',
             onAction: _handleAddMapPressed,
           ),
         ],
@@ -2889,6 +2895,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                   children: [
                     Text(
                       property.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
@@ -2902,7 +2910,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                         ),
                         Expanded(
                           child: _inlineMetric(
-                              'Last session', _coverageLabel(lastSession)),
+                              'Last job', _coverageLabel(lastSession)),
                         ),
                         Expanded(
                           child: _inlineMetric('Total time',
@@ -2921,7 +2929,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     ),
                     if (sessions.isEmpty) ...[
                       const SizedBox(height: 10),
-                      const Text('No jobs yet - start tracking!'),
+                      const Text('No jobs yet. Open a property and tap Start tracking.'),
                     ],
                   ],
                 ),
@@ -3284,7 +3292,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
                             : 'W'),
                       ),
                       title: Text(worker.email),
-                      subtitle: Text('${sessions.length} sessions'),
+                      subtitle: Text('${sessions.length} job${sessions.length == 1 ? '' : 's'}'),
                       trailing: Text(
                         _formatPercent(avg),
                         style: const TextStyle(fontWeight: FontWeight.w700),
@@ -3440,6 +3448,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                             children: [
                               Text(
                                 property.name,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleMedium?.copyWith(
                                   fontWeight: FontWeight.w800,
                                 ),
@@ -3448,6 +3458,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                                 const SizedBox(height: 2),
                                 Text(
                                   property.address!,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodyMedium,
                                 ),
                               ],
@@ -3602,6 +3614,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                                 children: [
                                   Text(
                                     property.name,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                     style: Theme.of(context)
                                         .textTheme
                                         .titleMedium
@@ -3612,6 +3626,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
                                     property.hasMapData()
                                         ? 'Map preview ready'
                                         : (property.address ?? 'No address'),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                     style:
                                         Theme.of(context).textTheme.bodyMedium,
                                   ),
@@ -4269,8 +4285,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
             children: [
               IconButton(
                 tooltip: (_pendingSessionCount > 0 || _failedSessionCount > 0)
-                    ? 'Sync pending sessions'
-                    : 'No pending sessions',
+                    ? 'Sync saved jobs'
+                    : 'Nothing to sync',
                 onPressed: (_pendingSessionCount > 0 || _failedSessionCount > 0)
                     ? () => _syncPendingSessions()
                     : null,

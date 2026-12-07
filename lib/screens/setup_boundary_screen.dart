@@ -888,7 +888,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Exclusion Zone Details'),
+          title: const Text('No-spray zone details'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
