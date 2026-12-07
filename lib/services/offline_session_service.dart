@@ -36,6 +36,9 @@ class OfflineSessionService {
   // Ids of jobs abandoned while the server couldn't be reached. Their local
   // copy is hidden and kept until the server row is cleared.
   static const String _abandonPendingKey = 'abandon_pending_session_ids_v1';
+  // Who abandoned each job, so another account on this phone never clears
+  // (and wrongly drops) a marker it can't act on.
+  static const String _abandonOwnersKey = 'abandon_pending_owners_v1';
   static const int _maxRetries = 3;
 
   /// failure_reason on a failed job whose property the user can no longer
@@ -270,7 +273,9 @@ class OfflineSessionService {
   Future<bool> abandonSession(SupabaseService supabase, String sessionId) async {
     await _ensureInitialized();
     // Mark first so a crash before the server answers still hides the job.
-    await _withWriteLock(() => _setAbandonPending(sessionId, pending: true));
+    final ownerId = supabase.currentUserId;
+    await _withWriteLock(() =>
+        _setAbandonPending(sessionId, pending: true, ownerId: ownerId));
     final cleared = await _clearAbandonedJobOnServer(supabase, sessionId);
     if (!cleared) return false;
     await _withWriteLock(() async {
@@ -296,28 +301,58 @@ class OfflineSessionService {
   Future<int> getAbandonPendingCount({String? userId}) async {
     await _ensureInitialized();
     final ids = await getAbandonPendingIds();
-    return ids.where((id) => _abandonedJobIsFor(id, userId)).length;
+    final owners = await _abandonOwners();
+    return ids.where((id) => _abandonedJobIsFor(id, userId, owners)).length;
   }
 
-  bool _abandonedJobIsFor(String sessionId, String? userId) {
+  bool _abandonedJobIsFor(
+      String sessionId, String? userId, Map<String, String> owners) {
     if (userId == null) return true;
     final record = _box?.get(sessionId);
-    if (record is! Map) return true;
-    return belongsToUser(
-        _payloadOf(Map<String, dynamic>.from(record)), userId);
+    if (record is Map) {
+      return belongsToUser(
+          _payloadOf(Map<String, dynamic>.from(record)), userId);
+    }
+    return abandonedOwnerMatches(owners[sessionId], userId);
+  }
+
+  /// A job abandoned with no local copy left belongs to whoever abandoned
+  /// it. Markers saved before owners were kept count for anyone.
+  @visibleForTesting
+  static bool abandonedOwnerMatches(String? ownerId, String userId) =>
+      ownerId == null || ownerId.isEmpty || ownerId == userId;
+
+  Future<Map<String, String>> _abandonOwners() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_abandonOwnersKey);
+      if (raw == null || raw.isEmpty) return {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return {};
+      return {
+        for (final e in decoded.entries) e.key.toString(): e.value.toString(),
+      };
+    } catch (e) {
+      _logger.w('Read abandoned job owners error: $e');
+      return {};
+    }
   }
 
   Future<void> _setAbandonPending(String sessionId,
-      {required bool pending}) async {
+      {required bool pending, String? ownerId}) async {
     final prefs = await SharedPreferences.getInstance();
     final ids = (prefs.getStringList(_abandonPendingKey) ?? const <String>[])
         .toSet();
+    final owners = await _abandonOwners();
     if (pending) {
       ids.add(sessionId);
+      if (ownerId != null && ownerId.isNotEmpty) owners[sessionId] = ownerId;
     } else {
       ids.remove(sessionId);
+      owners.remove(sessionId);
     }
     await prefs.setStringList(_abandonPendingKey, ids.toList());
+    await prefs.setString(_abandonOwnersKey, jsonEncode(owners));
   }
 
   /// Clears jobs that were abandoned while offline. Runs inside the write
@@ -327,8 +362,9 @@ class OfflineSessionService {
     final ids = await getAbandonPendingIds();
     final userId = supabase.currentUserId;
     if (ids.isEmpty || userId == null) return;
+    final owners = await _abandonOwners();
     for (final sessionId in ids) {
-      if (!_abandonedJobIsFor(sessionId, userId)) continue;
+      if (!_abandonedJobIsFor(sessionId, userId, owners)) continue;
       try {
         if (!await _clearAbandonedJobOnServer(supabase, sessionId)) continue;
         await _box!.delete(sessionId);
@@ -346,11 +382,23 @@ class OfflineSessionService {
   }) async {
     return _withWriteLock(() async {
       await _ensureInitialized();
+      // Only the signed in user's jobs: the server refuses anyone else's,
+      // which would wrongly mark them as "no access".
+      final userId = supabase.currentUserId;
+      if (userId == null) {
+        return OfflineSyncReport(
+          syncedCount: 0,
+          pendingCount: 0,
+          failedCount: 0,
+          attemptedCount: 0,
+        );
+      }
       await _retryAbandonedJobs(supabase);
       final abandoned = await getAbandonPendingIds();
       final records = _allEntries();
 
       final syncable = records.where((entry) {
+        if (!belongsToUser(_payloadOf(entry), userId)) return false;
         final status = _statusOf(entry);
         if (status == 'synced') return false;
         if (!includeFailed && status == 'failed') return false;
@@ -377,8 +425,8 @@ class OfflineSessionService {
       if (syncable.isEmpty) {
         return OfflineSyncReport(
           syncedCount: 0,
-          pendingCount: await getPendingCount(),
-          failedCount: await getFailedCount(),
+          pendingCount: await getPendingCount(userId: userId),
+          failedCount: await getFailedCount(userId: userId),
           attemptedCount: 0,
         );
       }
@@ -469,8 +517,8 @@ class OfflineSessionService {
 
       return OfflineSyncReport(
         syncedCount: synced,
-        pendingCount: await getPendingCount(),
-        failedCount: await getFailedCount(),
+        pendingCount: await getPendingCount(userId: userId),
+        failedCount: await getFailedCount(userId: userId),
         attemptedCount: syncable.length,
       );
     });
