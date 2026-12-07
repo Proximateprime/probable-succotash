@@ -1951,6 +1951,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     return {
       ...summary.toSessionExtraData(),
       'swath_width_feet': _swathWidthFeet,
+      'active_seconds': _elapsedSeconds,
     };
   }
 

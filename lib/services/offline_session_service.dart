@@ -403,6 +403,7 @@ class OfflineSessionService {
       'overlap_threshold',
       'partial_completion_reason',
       'checklist_data',
+      'active_seconds',
     };
 
     final result = <String, dynamic>{};
@@ -414,6 +415,13 @@ class OfflineSessionService {
         continue;
       }
       result[entry.key] = entry.value;
+    }
+
+    // Jobs queued by an older version only carry elapsed_seconds (the same
+    // active time, pauses left out).
+    final elapsed = source['elapsed_seconds'];
+    if (result['active_seconds'] == null && elapsed is num && elapsed >= 0) {
+      result['active_seconds'] = elapsed.toInt();
     }
 
     return result;

@@ -7,6 +7,7 @@ TrackingSession _session(
   double? swathFeet,
   DateTime? start,
   DateTime? end,
+  int? activeSeconds,
 }) {
   return TrackingSession(
     id: 's1',
@@ -16,6 +17,7 @@ TrackingSession _session(
     endTime: end,
     paths: paths,
     swathWidthFeet: swathFeet,
+    activeSeconds: activeSeconds,
     createdAt: DateTime(2026, 5, 1, 9),
   );
 }
@@ -64,6 +66,16 @@ void main() {
     final done = _session(const [],
         start: DateTime(2026, 5, 1, 9), end: DateTime(2026, 5, 1, 10, 30));
     expect(SessionStats.duration(done), const Duration(minutes: 90));
+  });
+
+  test('duration is active time when the job saved it, so pauses are left out',
+      () {
+    // Out for 90 minutes, 30 of them paused for lunch.
+    final done = _session(const [],
+        start: DateTime(2026, 5, 1, 9),
+        end: DateTime(2026, 5, 1, 10, 30),
+        activeSeconds: 60 * 60);
+    expect(SessionStats.duration(done), const Duration(minutes: 60));
   });
 
   test('last 7 days starts at midnight six days ago', () {
