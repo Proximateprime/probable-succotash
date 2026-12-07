@@ -35,6 +35,19 @@ void main() {
       expect(payload.containsKey('end_time'), isTrue);
     });
 
+    test('active time is sent, and older queued jobs use elapsed_seconds', () {
+      expect(
+        OfflineSessionService.supabasePayloadFor(
+            {'id': 's1', 'active_seconds': 1200})['active_seconds'],
+        1200,
+      );
+      expect(
+        OfflineSessionService.supabasePayloadFor(
+            {'id': 's1', 'elapsed_seconds': 900})['active_seconds'],
+        900,
+      );
+    });
+
     test('a checklist that is present is sent', () {
       final payload = OfflineSessionService.supabasePayloadFor({
         'id': 's1',

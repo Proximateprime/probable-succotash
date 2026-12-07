@@ -86,6 +86,8 @@ class TrackingSession {
   final double? overlapThreshold;
   final String? partialCompletionReason;
   final Map<String, dynamic>? checklistData;
+  /// Seconds actively tracked, pauses left out. Null on older jobs.
+  final int? activeSeconds;
   final DateTime createdAt;
 
   TrackingSession({
@@ -107,6 +109,7 @@ class TrackingSession {
     this.overlapThreshold,
     this.partialCompletionReason,
     this.checklistData,
+    this.activeSeconds,
     required this.createdAt,
   });
 
@@ -131,6 +134,7 @@ class TrackingSession {
     'overlap_threshold': overlapThreshold,
     'partial_completion_reason': partialCompletionReason,
     'checklist_data': checklistData,
+    'active_seconds': activeSeconds,
     'created_at': createdAt.toUtc().toIso8601String(),
   };
 
@@ -158,6 +162,7 @@ class TrackingSession {
       checklistData: json['checklist_data'] is Map
           ? Map<String, dynamic>.from(json['checklist_data'] as Map)
           : null,
+      activeSeconds: (json['active_seconds'] as num?)?.toInt(),
       createdAt: json['created_at'] is String
           ? DateTime.parse(json['created_at'] as String).toLocal()
           : DateTime.now(),

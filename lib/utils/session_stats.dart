@@ -41,10 +41,14 @@ class SessionStats {
     return meters * swathFeet * _feetToMeters / _sqMetersPerAcre;
   }
 
-  /// How long the job ran. Null for a job that was never finished.
+  /// How long the job was actively worked, pauses left out, matching the
+  /// job summary and the PDF. Jobs saved before active time was stored fall
+  /// back to end minus start. Null for a job that was never finished.
   static Duration? duration(TrackingSession session) {
     final end = session.endTime;
     if (end == null) return null;
+    final active = session.activeSeconds;
+    if (active != null && active >= 0) return Duration(seconds: active);
     final d = end.difference(session.startTime);
     return d.isNegative ? Duration.zero : d;
   }
