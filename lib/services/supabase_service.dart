@@ -641,7 +641,8 @@ class SupabaseService {
     }
   }
 
-  /// Update exclusion zones for a property
+  /// Update exclusion zones for a property. Also clears the recommended
+  /// spray path, which was made for the old zones.
   Future<void> updateExclusionZones({
     required String propertyId,
     required List<Map<String, dynamic>> zones,
@@ -649,6 +650,7 @@ class SupabaseService {
     try {
       await _updateOwnedProperty(propertyId, {
         'exclusion_zones': zones,
+        'recommended_path': null,
       });
       _logger.i('Exclusion zones updated: $propertyId (${zones.length} zones)');
     } catch (e) {
@@ -657,7 +659,8 @@ class SupabaseService {
     }
   }
 
-  /// Update outer boundary polygon for a property
+  /// Update outer boundary polygon for a property. Also clears the
+  /// recommended spray path, which was made for the old boundary.
   Future<void> updateOuterBoundary({
     required String propertyId,
     required Map<String, dynamic>? outerBoundary,
@@ -665,6 +668,7 @@ class SupabaseService {
     try {
       await _updateOwnedProperty(propertyId, {
         'outer_boundary': outerBoundary,
+        'recommended_path': null,
       });
       _logger.i('Outer boundary updated: $propertyId');
     } catch (e) {

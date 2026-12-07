@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../models/property_model.dart';
 import '../utils/coverage_geometry.dart';
 import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
+import '../widgets/app_ui.dart';
 
 /// Called when a boundary is saved. [boundaryPoints] is the closed, buffered
 /// and densified ring that gets stored (null clears the boundary).
@@ -386,6 +388,8 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
   int? _draggingIdx;
   bool _isSaving = false;
   double _bufferFeet = 0.0;
+  // True once corners or the buffer change here and are not saved yet.
+  bool _hasUnsavedChanges = false;
 
   /// Set when an older saved boundary already had a buffer baked in and we
   /// can't recover the corners from before it.
@@ -460,13 +464,17 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
       const distance = Distance(roundResult: false);
       if (distance.as(LengthUnit.Meter, last, point) < 0.5) return;
     }
-    setState(() => _corners.add(point));
+    setState(() {
+      _corners.add(point);
+      _hasUnsavedChanges = true;
+    });
   }
 
   void _undoLastPoint() {
     if (_corners.isEmpty) return;
     setState(() {
       _corners.removeLast();
+      _hasUnsavedChanges = true;
       _draggingIdx = null;
       if (_corners.length < 3) _editMode = false;
     });
@@ -478,6 +486,7 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
       _editMode = false;
       _draggingIdx = null;
       _legacyBufferFeet = null;
+      _hasUnsavedChanges = true;
     });
   }
 
@@ -486,7 +495,10 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
     if (!_editMode || idx == null || idx >= _corners.length) return;
     final latLng = _mapController.camera
         .pointToLatLng(math.Point(localPosition.dx, localPosition.dy));
-    setState(() => _corners[idx] = latLng);
+    setState(() {
+      _corners[idx] = latLng;
+      _hasUnsavedChanges = true;
+    });
   }
 
   void _showMessage(String message, {Color color = Colors.red}) {
@@ -523,6 +535,7 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
       );
 
       if (!mounted) return;
+      setState(() => _hasUnsavedChanges = false);
       Navigator.pop(context, true);
     } catch (e) {
       _showMessage(FriendlyError.message(
@@ -545,7 +558,14 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
     final closedBoundary = closeRing(_corners);
     final scheme = Theme.of(context).colorScheme;
 
-    return Scaffold(
+    // Back or Cancel with unsaved corners asks first.
+    return PopScope<Object?>(
+      canPop: !_hasUnsavedChanges,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        unawaited(_confirmDiscardFromBack());
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('Set Outer Boundary'),
       ),
@@ -737,13 +757,18 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
           ),
           _BoundaryBottomBar(
             bufferFeet: _bufferFeet,
-            onBufferChanged:
-                _isSaving ? null : (v) => setState(() => _bufferFeet = v),
+            onBufferChanged: _isSaving
+                ? null
+                : (v) => setState(() {
+                      _bufferFeet = v;
+                      _hasUnsavedChanges = true;
+                    }),
             bufferNote: _legacyBufferFeet == null
                 ? null
                 : 'Buffer already applied: ${_legacyBufferFeet!.toStringAsFixed(0)} ft. Anything you add here goes on top.',
             secondaryLabel: 'Cancel',
-            onSecondary: _isSaving ? null : () => Navigator.pop(context, false),
+            onSecondary:
+                _isSaving ? null : () => Navigator.maybePop(context, false),
             primaryLabel: 'Save',
             onPrimary: _isSaving ? null : _saveBoundary,
             isSaving: _isSaving,
@@ -751,7 +776,15 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
           ),
         ],
       ),
+    ),
     );
+  }
+
+  Future<void> _confirmDiscardFromBack() async {
+    final discard = await confirmDiscardUnsavedChanges(context);
+    if (!mounted || !discard) return;
+    setState(() => _hasUnsavedChanges = false);
+    Navigator.pop(context, false);
   }
 }
 
@@ -779,6 +812,8 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
   final List<LatLng> _corners = []; // 0, 1, or 2 points
   bool _isSaving = false;
   double _bufferFeet = 0.0;
+  // True once corners or the buffer change here and are not saved yet.
+  bool _hasUnsavedChanges = false;
   bool _editMode = false;
   int? _draggingCornerIdx;
 
@@ -839,7 +874,10 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
       );
       return;
     }
-    setState(() => _corners.add(point));
+    setState(() {
+      _corners.add(point);
+      _hasUnsavedChanges = true;
+    });
   }
 
   void _clearCorners() {
@@ -847,6 +885,7 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
       _corners.clear();
       _editMode = false;
       _draggingCornerIdx = null;
+      _hasUnsavedChanges = true;
     });
   }
 
@@ -874,7 +913,10 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
     if (!_editMode || idx == null || idx >= _corners.length) return;
     final latLng = _mapController.camera
         .pointToLatLng(math.Point(localPosition.dx, localPosition.dy));
-    setState(() => _corners[idx] = latLng);
+    setState(() {
+      _corners[idx] = latLng;
+      _hasUnsavedChanges = true;
+    });
   }
 
   Future<void> _saveBoundary() async {
@@ -896,6 +938,7 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
         bufferFeet: _bufferFeet,
       );
       if (!mounted) return;
+      setState(() => _hasUnsavedChanges = false);
       Navigator.pop(context, true);
     } catch (e) {
       _showMessage(
@@ -928,7 +971,14 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
                 ? 'Tap corner 2 (the opposite corner)'
                 : 'Rectangle ready. Save it or adjust the corners.';
 
-    return Scaffold(
+    // Back with unsaved corners asks first.
+    return PopScope<Object?>(
+      canPop: !_hasUnsavedChanges,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        unawaited(_confirmDiscardFromBack());
+      },
+      child: Scaffold(
       appBar: AppBar(title: const Text('Box / Property Boundary')),
       body: Column(
         children: [
@@ -1091,8 +1141,12 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
           ),
           _BoundaryBottomBar(
             bufferFeet: _bufferFeet,
-            onBufferChanged:
-                _isSaving ? null : (v) => setState(() => _bufferFeet = v),
+            onBufferChanged: _isSaving
+                ? null
+                : (v) => setState(() {
+                      _bufferFeet = v;
+                      _hasUnsavedChanges = true;
+                    }),
             bufferNote: null,
             secondaryLabel: 'Clear',
             onSecondary:
@@ -1105,6 +1159,14 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
           ),
         ],
       ),
+    ),
     );
+  }
+
+  Future<void> _confirmDiscardFromBack() async {
+    final discard = await confirmDiscardUnsavedChanges(context);
+    if (!mounted || !discard) return;
+    setState(() => _hasUnsavedChanges = false);
+    Navigator.pop(context, false);
   }
 }
