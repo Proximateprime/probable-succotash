@@ -42,4 +42,20 @@ void main() {
     final rows = await fetchAllPages(source(0, []));
     expect(rows, isEmpty);
   });
+
+  test('a row shifted onto the next page is kept once', () async {
+    // A new job lands while page two loads, so its first row repeats.
+    var call = 0;
+    final rows = await fetchAllPages<int>(
+      (from, to) async {
+        call++;
+        if (call == 1) return [1, 2, 3];
+        if (call == 2) return [3, 4];
+        return <int>[];
+      },
+      pageSize: 3,
+      idOf: (row) => row,
+    );
+    expect(rows, [1, 2, 3, 4]);
+  });
 }

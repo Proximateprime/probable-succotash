@@ -177,12 +177,9 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
           '$planName is on. Free during beta.',
           color: Colors.green,
         );
-        Future.delayed(const Duration(seconds: 1), () {
-          if (mounted) {
-            widget.onPlanSelected();
-            Navigator.pop(context);
-          }
-        });
+        widget.onPlanSelected();
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (mounted) Navigator.pop(context);
         return;
       }
 

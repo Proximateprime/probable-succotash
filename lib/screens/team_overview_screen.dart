@@ -268,8 +268,11 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
       }
     } catch (e) {
       if (mounted) {
+        final text = e.toString();
         ScaffoldMessenger.of(context).showSnackBar(
-          AppSnackBar.error("Couldn't save the assignments. Check your connection and try again."),
+          AppSnackBar.error(text.contains('Only your own crew members')
+              ? text.replaceFirst('Exception: ', '')
+              : "Couldn't save the assignments. Check your connection and try again."),
         );
       }
     } finally {
@@ -308,7 +311,12 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: _allWorkers.map((worker) {
+                    children: _allWorkers
+                        .where((worker) =>
+                            selectedWorkers.contains(worker.id) ||
+                            SupabaseService.isOwnCrew(
+                                worker, SupabaseService().currentUserId))
+                        .map((worker) {
                       final isSelected = selectedWorkers.contains(worker.id);
                       return FilterChip(
                         label: Text(worker.email),

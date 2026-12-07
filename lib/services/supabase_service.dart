@@ -241,6 +241,13 @@ class SupabaseService {
     return workers;
   }
 
+  /// True when [worker] is in [adminId]'s crew, so the database lets the
+  /// admin put them on a new property (migration 026).
+  static bool isOwnCrew(UserProfile worker, String? adminId) =>
+      adminId != null &&
+      worker.role.toLowerCase() == 'worker' &&
+      worker.companyAdminId == adminId;
+
   /// Look up a CoverTrack worker account by its exact email, for a company
   /// admin adding someone to a property. Returns null when no worker account
   /// uses that email. Needs migration 021 (ct_find_worker_by_email).
@@ -312,6 +319,10 @@ class SupabaseService {
       _logger.e('Create crew invite error: ${e.message}');
       if (e.message.contains('company accounts only')) {
         throw Exception('Only company admins can invite crew members.');
+      }
+      if (e.message.contains('Too many open invites')) {
+        throw Exception(
+            'You have 50 unused codes. Wait for some to be used or expire, then try again.');
       }
       throw Exception("Couldn't make a code. Check your connection and try again.");
     }
@@ -700,6 +711,13 @@ class SupabaseService {
       });
       _logger.i(
           'Property assignments updated: $propertyId (${assignedTo.length} workers)');
+    } on PostgrestException catch (e) {
+      _logger.e('Update property assignments error: ${e.message}');
+      if (e.message.contains('Only your own crew members')) {
+        throw Exception(
+            'Only your own crew members can be added. Send them a join code first.');
+      }
+      rethrow;
     } catch (e) {
       _logger.e('Update property assignments error: $e');
       rethrow;
@@ -1008,6 +1026,7 @@ class SupabaseService {
             .order('start_time', ascending: false)
             .order('id')
             .range(from, to) as List,
+        idOf: (row) => (row as Map)['id'],
       );
 
       return rows
@@ -1047,6 +1066,7 @@ class SupabaseService {
             .order('start_time', ascending: false)
             .order('id')
             .range(from, to) as List,
+        idOf: (row) => (row as Map)['id'],
       );
 
       final Map<String, List<TrackingSession>> teamSessions = {};
