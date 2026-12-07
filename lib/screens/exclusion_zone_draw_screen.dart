@@ -1,14 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import '../models/property_model.dart';
-import '../models/exclusion_zone_model.dart';
-import '../utils/map_tile_defaults.dart';
 import 'package:uuid/uuid.dart';
+
+import '../models/exclusion_zone_model.dart';
+import '../models/property_model.dart';
+import '../utils/map_import_validator.dart';
+import '../utils/map_tile_defaults.dart';
+import 'outer_boundary_draw_screen.dart'
+    show
+        closeRing,
+        densifyRing,
+        kNeutralMapCenter,
+        kNeutralMapZoom,
+        kUsgsImageryUrlTemplate,
+        lastKnownDeviceLocation,
+        polygonProblem;
 
 class ExclusionZoneDrawScreen extends StatefulWidget {
   final Property property;
-  final Function(List<ExclusionZone>) onZonesSaved;
+
+  /// Saves the full list of zones (it may be empty, which removes them all).
+  /// The screen waits for it and only closes once it succeeds.
+  final Future<void> Function(List<ExclusionZone>) onZonesSaved;
 
   const ExclusionZoneDrawScreen({
     Key? key,
@@ -24,88 +38,75 @@ class ExclusionZoneDrawScreen extends StatefulWidget {
 class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
   late MapController _mapController;
   final List<ExclusionZone> _completedZones = [];
-  final List<LatLng> _currentPolygon = [];
-  bool _isDrawing = false;
+
+  /// Ids of zones drawn on this screen (their edges get filled in on save).
+  final Set<String> _newZoneIds = {};
+
+  /// Corners the user tapped for the zone being drawn.
+  final List<LatLng> _corners = [];
   bool _isSaving = false;
 
-  // For map projection (estimate bounds from map geojson if available)
+  /// Property outline(s) used to warn when a zone sits outside it.
+  List<List<List<LatLng>>> _boundaryPolygons = const [];
+
   late LatLng _mapCenter;
   late double _mapZoom;
+  bool _hasSeed = false;
+
+  bool get _isDrawing => _corners.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
     _mapController = MapController();
-    _initializeMapCenter();
-    // Load existing zones if any
+    _boundaryPolygons = _readBoundaryPolygons();
     _loadExistingZones();
+    _initializeMapCenter();
+    if (!_hasSeed) _moveToDeviceLocation();
+  }
+
+  List<List<List<LatLng>>> _readBoundaryPolygons() {
+    final outer = GeoPolygonMath.polygonsFromGeoJson(
+      widget.property.outerBoundary,
+    );
+    if (outer.isNotEmpty) return outer;
+    return GeoPolygonMath.polygonsFromGeoJson(widget.property.mapGeojson);
   }
 
   void _initializeMapCenter() {
-    final mapPoints = _extractGeoPoints(widget.property.mapGeojson);
-    final zonePoints = _extractZoneVertices(widget.property.exclusionZones);
-    final seedPoints = mapPoints.isNotEmpty ? mapPoints : zonePoints;
-
-    if (seedPoints.isNotEmpty) {
-      final bounds = _buildBounds(seedPoints);
-      if (bounds != null) {
-        _mapCenter = LatLng(
-          (bounds.north + bounds.south) / 2,
-          (bounds.east + bounds.west) / 2,
-        );
-        _mapZoom = 18;
-        return;
+    final seedPoints = <LatLng>[];
+    for (final polygon in _boundaryPolygons) {
+      if (polygon.isNotEmpty) seedPoints.addAll(polygon.first);
+    }
+    if (seedPoints.isEmpty) {
+      for (final zone in _completedZones) {
+        seedPoints.addAll(zone.vertices);
       }
     }
 
-    _mapCenter = const LatLng(34.1656, -84.7999);
-    _mapZoom = 15;
+    final bounds = _buildBounds(seedPoints);
+    if (bounds != null) {
+      _mapCenter = LatLng(
+        (bounds.north + bounds.south) / 2,
+        (bounds.east + bounds.west) / 2,
+      );
+      _mapZoom = 18;
+      _hasSeed = true;
+      return;
+    }
+
+    _mapCenter = kNeutralMapCenter;
+    _mapZoom = kNeutralMapZoom;
   }
 
-  List<LatLng> _extractGeoPoints(Map<String, dynamic>? geoJson) {
-    if (geoJson == null) return [];
-    final points = <LatLng>[];
-
-    void collect(dynamic node) {
-      if (node is Map<String, dynamic>) {
-        if (node.containsKey('coordinates')) {
-          collect(node['coordinates']);
-        }
-        if (node.containsKey('features') && node['features'] is List) {
-          for (final feature in node['features'] as List) {
-            collect(feature);
-          }
-        }
-        if (node.containsKey('geometry')) {
-          collect(node['geometry']);
-        }
-        return;
-      }
-
-      if (node is List) {
-        if (node.length >= 2 && node[0] is num && node[1] is num) {
-          points.add(
-              LatLng((node[1] as num).toDouble(), (node[0] as num).toDouble()));
-          return;
-        }
-        for (final child in node) {
-          collect(child);
-        }
-      }
+  Future<void> _moveToDeviceLocation() async {
+    final here = await lastKnownDeviceLocation();
+    if (!mounted || here == null || _corners.isNotEmpty) return;
+    try {
+      _mapController.move(here, 17);
+    } catch (_) {
+      // Map not ready yet; keep the neutral view.
     }
-
-    collect(geoJson);
-    return points;
-  }
-
-  List<LatLng> _extractZoneVertices(List<Map<String, dynamic>>? zones) {
-    if (zones == null || zones.isEmpty) return const [];
-    final points = <LatLng>[];
-    for (final zone in zones) {
-      final existingZone = ExclusionZone.fromGeoJSON(zone);
-      points.addAll(existingZone.vertices);
-    }
-    return points;
   }
 
   LatLngBounds? _buildBounds(List<LatLng> points) {
@@ -127,98 +128,91 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
   }
 
   void _loadExistingZones() {
-    if (widget.property.hasExclusionZones()) {
-      for (final zone in widget.property.exclusionZones!) {
-        final existingZone = ExclusionZone.fromGeoJSON(zone);
-        if (existingZone.vertices.length >= 3) {
-          _completedZones.add(existingZone);
-        }
+    final zones = widget.property.exclusionZones;
+    if (zones == null) return;
+    for (var i = 0; i < zones.length; i++) {
+      final existingZone =
+          ExclusionZone.tryFromGeoJSON(zones[i], id: 'existing_$i');
+      if (existingZone != null) {
+        _completedZones.add(existingZone);
       }
     }
+  }
+
+  void _showMessage(String message, {Color? color, int seconds = 3}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: color,
+        duration: Duration(seconds: seconds),
+      ),
+    );
   }
 
   void _onMapTap(TapPosition tapPosition, LatLng point) {
-    setState(() {
-      if (!_isDrawing) {
-        _isDrawing = true;
-        _currentPolygon.clear();
-      }
-      _appendSmoothedPoint(point);
-    });
-  }
-
-  void _appendSmoothedPoint(LatLng point) {
-    if (_currentPolygon.isEmpty) {
-      _currentPolygon.add(point);
-      return;
+    if (_isSaving) return;
+    if (_corners.isNotEmpty) {
+      const distance = Distance(roundResult: false);
+      if (distance.as(LengthUnit.Meter, _corners.last, point) < 0.5) return;
     }
-
-    final previous = _currentPolygon.last;
-    final distanceMeters =
-        const Distance().as(LengthUnit.Meter, previous, point);
-
-    if (distanceMeters < 1.5) {
-      return;
-    }
-
-    final steps = (distanceMeters / 5.0).floor();
-    for (var i = 1; i <= steps; i++) {
-      final t = i / (steps + 1);
-      _currentPolygon.add(
-        LatLng(
-          previous.latitude + (point.latitude - previous.latitude) * t,
-          previous.longitude + (point.longitude - previous.longitude) * t,
-        ),
-      );
-    }
-
-    _currentPolygon.add(point);
+    setState(() => _corners.add(point));
   }
 
   void _undoLastPoint() {
-    if (_currentPolygon.isNotEmpty) {
-      setState(() {
-        _currentPolygon.removeLast();
-      });
+    if (_corners.isEmpty) return;
+    setState(() => _corners.removeLast());
+  }
+
+  bool _isOutsideBoundary(List<LatLng> corners) {
+    if (_boundaryPolygons.isEmpty) return false;
+    for (final corner in corners) {
+      final inside = _boundaryPolygons
+          .any((rings) => GeoPolygonMath.pointInPolygon(corner, rings));
+      if (!inside) return true;
     }
+    return false;
   }
 
   Future<void> _finishPolygon() async {
-    if (_currentPolygon.length >= 3) {
-      // Close polygon by adding first point again if not already
-      if (!_samePoint(_currentPolygon.last, _currentPolygon.first)) {
-        _currentPolygon.add(_currentPolygon.first);
-      }
+    final problem = polygonProblem(_corners, noun: 'zone');
+    if (problem != null) {
+      _showMessage(problem, color: Colors.red);
+      return;
+    }
 
-      final note = await _promptZoneNote();
-      if (!mounted) return;
+    final outside = _isOutsideBoundary(_corners);
 
-      final zone = ExclusionZone(
-        id: const Uuid().v4(),
-        vertices: List.from(_currentPolygon),
-        createdAt: DateTime.now(),
-        notes: note,
-      );
+    final note = await _promptZoneNote();
+    if (!mounted) return;
 
-      setState(() {
-        _completedZones.add(zone);
-        _currentPolygon.clear();
-        _isDrawing = false;
-      });
+    final zone = ExclusionZone(
+      id: const Uuid().v4(),
+      vertices: closeRing(_corners),
+      createdAt: DateTime.now(),
+      notes: note,
+      zoneType: 'exclusion_zone',
+    );
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Zone ${_completedZones.length} saved'),
-          duration: const Duration(seconds: 1),
-          backgroundColor: Colors.green,
-        ),
+    setState(() {
+      _completedZones.add(zone);
+      _newZoneIds.add(zone.id);
+      _corners.clear();
+    });
+
+    if (outside) {
+      _showMessage(
+        'Zone ${_completedZones.length} added, but part of it is outside the property boundary.',
+        color: Colors.orange.shade800,
+        seconds: 4,
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Need at least 3 points to create a zone'),
-          backgroundColor: Colors.red,
-        ),
+      _showMessage(
+        'Zone ${_completedZones.length} added. Tap Save when you are done.',
+        color: Colors.green.shade700,
+        seconds: 2,
       );
     }
   }
@@ -229,14 +223,13 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
     final result = await showDialog<String?>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Add note for this exclusion zone?'),
+        title: const Text('Add a note for this zone?'),
         content: TextField(
           controller: controller,
           maxLines: 3,
           textInputAction: TextInputAction.done,
           decoration: const InputDecoration(
-            hintText:
-                'e.g. Septic field - no spray, Bee hive - keep 50 ft away',
+            hintText: 'e.g. Septic field, no spray. Bee hive, keep 50 ft away.',
             border: OutlineInputBorder(),
           ),
         ),
@@ -247,7 +240,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('Save Note'),
+            child: const Text('Save note'),
           ),
         ],
       ),
@@ -258,90 +251,98 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
     return result.trim();
   }
 
-  bool _samePoint(LatLng a, LatLng b) {
-    return (a.latitude - b.latitude).abs() < 1e-8 &&
-        (a.longitude - b.longitude).abs() < 1e-8;
-  }
-
   void _removeLastZone() {
     if (_completedZones.isEmpty) return;
     setState(() {
-      _completedZones.removeLast();
+      final removed = _completedZones.removeLast();
+      _newZoneIds.remove(removed.id);
     });
   }
 
   void _clearAll() {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Clear All Zones?'),
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Clear all zones?'),
         content: Text(
-          'Delete all ${_completedZones.length} completed zones and current drawing?',
+          'Remove all ${_completedZones.length} zones and the one you are drawing? '
+          'Nothing changes on the property until you tap Save.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel'),
           ),
           ElevatedButton(
             onPressed: () {
+              Navigator.pop(dialogContext);
               setState(() {
                 _completedZones.clear();
-                _currentPolygon.clear();
-                _isDrawing = false;
+                _newZoneIds.clear();
+                _corners.clear();
               });
-              Navigator.pop(context);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('All zones cleared')),
-              );
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
             ),
-            child: const Text('Delete All'),
+            child: const Text('Clear all'),
           ),
         ],
       ),
     );
   }
 
-  void _saveZones() async {
+  Future<void> _saveZones() async {
+    if (_isSaving) return;
     if (_isDrawing) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Finish current drawing first'),
-          backgroundColor: Colors.orange,
-        ),
+      _showMessage(
+        'Finish or undo the zone you are drawing first.',
+        color: Colors.orange.shade800,
       );
-      return;
-    }
-
-    if (_completedZones.isEmpty) {
-      Navigator.pop(context);
       return;
     }
 
     setState(() => _isSaving = true);
 
+    final zonesToSave = _completedZones
+        .map(
+          (zone) => _newZoneIds.contains(zone.id)
+              ? ExclusionZone(
+                  id: zone.id,
+                  vertices: densifyRing(zone.vertices),
+                  createdAt: zone.createdAt,
+                  notes: zone.notes,
+                  zoneType: zone.zoneType,
+                  label: zone.label,
+                  color: zone.color,
+                )
+              : zone,
+        )
+        .toList(growable: false);
+
     try {
-      await Future.delayed(const Duration(milliseconds: 300)); // Simulate save
-      widget.onZonesSaved(_completedZones);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('✓ ${_completedZones.length} zones saved'),
-            duration: const Duration(seconds: 1),
-            backgroundColor: Colors.green,
-          ),
-        );
-        Navigator.pop(context);
-      }
+      await widget.onZonesSaved(zonesToSave);
+      if (!mounted) return;
+      final count = zonesToSave.length;
+      _showMessage(
+        count == 0
+            ? 'All exclusion zones removed.'
+            : '$count zone${count == 1 ? '' : 's'} saved.',
+        color: Colors.green.shade700,
+        seconds: 2,
+      );
+      Navigator.pop(context, true);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
-        );
-      }
+      _showMessage(
+        FriendlyError.message(
+          e,
+          fallback:
+              'Could not save the zones. Check your connection and try again.',
+        ),
+        color: Colors.red,
+        seconds: 4,
+      );
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -349,212 +350,257 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final drawing = closeRing(_corners);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Draw Exclusion Zones'),
         actions: [
           Padding(
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Center(
               child: Text(
                 '${_completedZones.length} zone${_completedZones.length != 1 ? 's' : ''}',
-                style: const TextStyle(color: Colors.white),
+                style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
           ),
         ],
       ),
-      body: Stack(
+      body: Column(
         children: [
-          // Map with zones and current drawing
-          FlutterMap(
-            mapController: _mapController,
-            options: MapOptions(
-              initialCenter: _mapCenter,
-              initialZoom: _mapZoom,
-              onTap: _onMapTap,
-            ),
-            children: [
-              TileLayer(
-                urlTemplate:
-                    'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
-                userAgentPackageName: MapTileDefaults.userAgent,
-                errorImage: MapTileDefaults.offlineTileImage,
-                evictErrorTileStrategy:
-                    EvictErrorTileStrategy.notVisibleRespectMargin,
-              ),
-              // Render completed zones as red polygons
-              if (_completedZones.isNotEmpty)
-                PolygonLayer(
-                  polygons: _completedZones
-                      .map(
-                        (zone) => Polygon(
-                          points: zone.vertices,
-                          color: Colors.red.withValues(alpha: 0.3),
-                          borderStrokeWidth: 2,
-                          borderColor: Colors.red,
-                          isFilled: true,
-                        ),
-                      )
-                      .toList(),
-                ),
-              // Render current drawing polygon
-              if (_currentPolygon.isNotEmpty)
-                PolygonLayer(
-                  polygons: [
-                    Polygon(
-                      points: _currentPolygon,
-                      color: const Color(0xFF26A69A).withValues(alpha: 0.20),
-                      borderStrokeWidth: 2,
-                      borderColor: const Color(0xFF00897B),
-                      isFilled: true,
+          Expanded(
+            child: Stack(
+              children: [
+                FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: _mapCenter,
+                    initialZoom: _mapZoom,
+                    onTap: _onMapTap,
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate: kUsgsImageryUrlTemplate,
+                      userAgentPackageName: MapTileDefaults.userAgent,
+                      errorImage: MapTileDefaults.offlineTileImage,
+                      evictErrorTileStrategy:
+                          EvictErrorTileStrategy.notVisibleRespectMargin,
                     ),
+                    if (_boundaryPolygons.isNotEmpty)
+                      PolylineLayer(
+                        polylines: [
+                          for (final polygon in _boundaryPolygons)
+                            if (polygon.isNotEmpty)
+                              Polyline(
+                                points: closeRing(polygon.first),
+                                strokeWidth: 2,
+                                color: const Color(0xFFFBC02D),
+                              ),
+                        ],
+                      ),
+                    if (_completedZones.isNotEmpty)
+                      PolygonLayer(
+                        polygons: _completedZones
+                            .map(
+                              (zone) => Polygon(
+                                points: zone.vertices,
+                                color: Colors.red.withValues(alpha: 0.3),
+                                borderStrokeWidth: 2,
+                                borderColor: Colors.red,
+                                isFilled: true,
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    if (_corners.length >= 3)
+                      PolygonLayer(
+                        polygons: [
+                          Polygon(
+                            points: drawing,
+                            color:
+                                const Color(0xFF26A69A).withValues(alpha: 0.20),
+                            borderStrokeWidth: 2,
+                            borderColor: const Color(0xFF00897B),
+                            isFilled: true,
+                          ),
+                        ],
+                      )
+                    else if (_corners.length == 2)
+                      PolylineLayer(
+                        polylines: [
+                          Polyline(
+                            points: _corners,
+                            strokeWidth: 2,
+                            color: const Color(0xFF00897B),
+                          ),
+                        ],
+                      ),
+                    if (_corners.isNotEmpty)
+                      MarkerLayer(
+                        markers: _corners
+                            .map(
+                              (corner) => Marker(
+                                point: corner,
+                                width: 14,
+                                height: 14,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: const Color(0xFF00897B),
+                                      width: 2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                      ),
                   ],
                 ),
-              // Render current drawing points as markers
-              if (_currentPolygon.isNotEmpty)
-                MarkerLayer(
-                  markers: _currentPolygon
-                      .asMap()
-                      .entries
-                      .map(
-                        (entry) => Marker(
-                          point: entry.value,
-                          width: 4,
-                          height: 4,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: const Color(0xFF00897B),
-                                width: 1,
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  top: 12,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _isDrawing
+                                  ? 'Drawing: ${_corners.length} corner${_corners.length == 1 ? '' : 's'}'
+                                  : 'Ready',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
                               ),
                             ),
-                          ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _isDrawing
+                                  ? 'Tap more corners, then tap the check to finish.'
+                                  : 'Tap the map at each corner of a no-spray area.',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
-                      )
-                      .toList(),
-                ),
-            ],
-          ),
-          // Drawing controls panel (bottom-left)
-          Positioned(
-            left: 12,
-            bottom: 80,
-            child: Column(
-              children: [
-                FloatingActionButton.small(
-                  onPressed: _undoLastPoint,
-                  tooltip: 'Undo last point',
-                  heroTag: 'undo',
-                  backgroundColor: Colors.blue,
-                  child: const Icon(Icons.undo),
-                ),
-                const SizedBox(height: 8),
-                if (_isDrawing)
-                  FloatingActionButton.small(
-                    onPressed: _finishPolygon,
-                    tooltip: 'Finish polygon',
-                    heroTag: 'finish',
-                    backgroundColor: Colors.green,
-                    child: const Icon(Icons.check),
+                      ),
+                    ),
                   ),
-                const SizedBox(height: 8),
-                FloatingActionButton.small(
-                  onPressed: _removeLastZone,
-                  tooltip: 'Remove last completed zone',
-                  heroTag: 'remove_last_zone',
-                  backgroundColor: Colors.deepOrange,
-                  child: const Icon(Icons.delete_outline),
+                ),
+                Positioned(
+                  left: 12,
+                  bottom: 16,
+                  child: Column(
+                    children: [
+                      if (_isDrawing) ...[
+                        FloatingActionButton(
+                          onPressed: _isSaving ? null : _finishPolygon,
+                          tooltip: 'Finish zone',
+                          heroTag: 'finish',
+                          backgroundColor: Colors.green,
+                          foregroundColor: Colors.white,
+                          child: const Icon(Icons.check),
+                        ),
+                        const SizedBox(height: 12),
+                        FloatingActionButton(
+                          onPressed: _isSaving ? null : _undoLastPoint,
+                          tooltip: 'Undo last corner',
+                          heroTag: 'undo',
+                          backgroundColor: Colors.blue,
+                          foregroundColor: Colors.white,
+                          child: const Icon(Icons.undo),
+                        ),
+                      ] else if (_completedZones.isNotEmpty)
+                        FloatingActionButton(
+                          onPressed: _isSaving ? null : _removeLastZone,
+                          tooltip: 'Remove last zone',
+                          heroTag: 'remove_last_zone',
+                          backgroundColor: Colors.deepOrange,
+                          foregroundColor: Colors.white,
+                          child: const Icon(Icons.delete_outline),
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-          // Info panel (top-left)
-          Positioned(
-            left: 12,
-            top: 12,
-            child: Card(
+          Container(
+            color: Colors.grey[900],
+            child: SafeArea(
+              top: false,
               child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                padding: const EdgeInsets.all(12),
+                child: Row(
                   children: [
-                    Text(
-                      _isDrawing ? 'Drawing...' : 'Ready',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _isSaving
+                            ? null
+                            : () => Navigator.pop(context, false),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white54),
+                          minimumSize: const Size.fromHeight(52),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text('Cancel'),
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Points: ${_currentPolygon.length}',
-                      style: const TextStyle(fontSize: 11),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: (_isSaving ||
+                                (_completedZones.isEmpty && !_isDrawing))
+                            ? null
+                            : _clearAll,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.red,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(52),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text('Clear all'),
+                      ),
                     ),
-                    const SizedBox(height: 2),
-                    const Text(
-                      'Tap map to draw. Finish to save polygon.',
-                      style: TextStyle(fontSize: 11),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        onPressed: _isSaving ? null : _saveZones,
+                        icon: _isSaving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  valueColor:
+                                      AlwaysStoppedAnimation<Color>(Colors.white),
+                                ),
+                              )
+                            : const Icon(Icons.save),
+                        label: const Text('Save'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green.shade700,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(52),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              ),
-            ),
-          ),
-          // Bottom action bar
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              color: Colors.grey[900],
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed:
-                          _isSaving ? null : () => Navigator.pop(context),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.grey,
-                      ),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _isSaving ? null : _clearAll,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.red,
-                      ),
-                      child: const Text('Clear All'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: _isSaving ? null : _saveZones,
-                      icon: _isSaving
-                          ? const SizedBox(
-                              width: 4,
-                              height: 4,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                valueColor:
-                                    AlwaysStoppedAnimation<Color>(Colors.white),
-                              ),
-                            )
-                          : const Icon(Icons.save),
-                      label: const Text('Save Zones'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green,
-                      ),
-                    ),
-                  ),
-                ],
               ),
             ),
           ),
@@ -569,11 +615,3 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
     super.dispose();
   }
 }
-
-
-
-
-
-
-
-

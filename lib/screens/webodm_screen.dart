@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -66,46 +67,145 @@ class _WebODMScreenState extends State<WebODMScreen> {
     }
   }
 
-  Future<void> _pickGeoFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowMultiple: false,
-      withData: true,
-      allowedExtensions: const ['geojson', 'json'],
-      dialogTitle: 'Select downloaded GeoJSON file',
+  static const int _mb = 1024 * 1024;
+  static const int _maxGeoFileBytes = 50 * _mb;
+  static const int _maxImageBytes = 100 * _mb;
+
+  Uint8List? _geoBytes;
+  Uint8List? _orthoBytes;
+
+  void _showError(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red,
+        duration: const Duration(seconds: 5),
+      ),
     );
+  }
+
+  /// Reads a picked file's bytes from its stream, after its size was checked.
+  Future<Uint8List?> _readPickedFile(PlatformFile file) async {
+    if (file.bytes != null) return file.bytes;
+    final stream = file.readStream;
+    if (stream == null) return null;
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  Future<void> _pickGeoFile() async {
+    FilePickerResult? result;
+    try {
+      result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowMultiple: false,
+        withData: false,
+        withReadStream: true,
+        allowedExtensions: const ['geojson', 'json'],
+        dialogTitle: 'Select downloaded GeoJSON file',
+      );
+    } catch (e) {
+      _webodmLog.w('GeoJSON pick error: $e');
+      _showError('Could not open that file. Please try again.');
+      return;
+    }
 
     if (result == null || result.files.isEmpty) return;
+    final file = result.files.single;
 
-    setState(() {
-      _selectedGeoFile = result.files.single;
-    });
+    if (file.size > _maxGeoFileBytes) {
+      _showError(
+        'That GeoJSON file is ${(file.size / _mb).toStringAsFixed(0)} MB. '
+        'The limit is ${_maxGeoFileBytes ~/ _mb} MB. Export a smaller area and try again.',
+      );
+      return;
+    }
+
+    try {
+      final bytes = await _readPickedFile(file);
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        _showError('That file looks empty. Choose the GeoJSON again.');
+        return;
+      }
+      setState(() {
+        _selectedGeoFile = file;
+        _geoBytes = bytes;
+      });
+    } catch (e) {
+      _webodmLog.w('GeoJSON read error: $e');
+      _showError('Could not read that file. Please try again.');
+    }
   }
 
   Future<void> _pickOrthomosaicFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowMultiple: false,
-      withData: true,
-      allowedExtensions: const ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'webp'],
-      dialogTitle: 'Select orthomosaic preview image',
-    );
+    FilePickerResult? result;
+    try {
+      result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowMultiple: false,
+        withData: false,
+        withReadStream: true,
+        allowedExtensions: const ['png', 'jpg', 'jpeg'],
+        dialogTitle: 'Select a PNG or JPG map preview',
+      );
+    } catch (e) {
+      _webodmLog.w('Image pick error: $e');
+      _showError('Could not open that image. Please try again.');
+      return;
+    }
 
     if (result == null || result.files.isEmpty) return;
+    final file = result.files.single;
+    final extension = (file.extension ?? '').toLowerCase();
+    if (!const ['png', 'jpg', 'jpeg'].contains(extension)) {
+      _showError('Choose a PNG or JPG image.');
+      return;
+    }
 
-    setState(() {
-      _selectedOrthoFile = result.files.single;
-    });
+    if (file.size > _maxImageBytes) {
+      _showError(
+        'That image is ${(file.size / _mb).toStringAsFixed(0)} MB. '
+        'The limit is ${_maxImageBytes ~/ _mb} MB. Export a smaller PNG or JPG.',
+      );
+      return;
+    }
+
+    try {
+      final bytes = await _readPickedFile(file);
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        _showError('That image looks empty. Choose it again.');
+        return;
+      }
+      setState(() {
+        _selectedOrthoFile = file;
+        _orthoBytes = bytes;
+      });
+    } catch (e) {
+      _webodmLog.w('Image read error: $e');
+      _showError('Could not read that image. Please try again.');
+    }
   }
 
   Future<void> _importProcessedMap() async {
-    if (_selectedGeoFile == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Select a GeoJSON file first.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+    if (_isImporting) return;
+    final geoFile = _selectedGeoFile;
+    final geoBytes = _geoBytes;
+    if (geoFile == null || geoBytes == null) {
+      _showError('Choose a GeoJSON file first.');
+      return;
+    }
+
+    final extension = (geoFile.extension ?? '').toLowerCase();
+    if (extension != 'geojson' && extension != 'json') {
+      _showError('Only GeoJSON files can be imported. Choose a .geojson file.');
       return;
     }
 
@@ -113,48 +213,46 @@ class _WebODMScreenState extends State<WebODMScreen> {
 
     try {
       final supabase = context.read<SupabaseService>();
-      final geoBytes = _selectedGeoFile!.bytes;
-      if (geoBytes == null) {
-        throw Exception('The selected map file could not be read.');
-      }
 
       final validation = MapImportValidator.validate(
         tier: widget.userTier,
         geoFileBytes: geoBytes,
-        geoFileExtension: _selectedGeoFile!.extension ?? '',
-        orthomosaicBytes: _selectedOrthoFile?.bytes,
+        geoFileExtension: extension,
+        orthomosaicBytes: _orthoBytes,
       );
 
       if (!validation.isValid) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              validation.errorMessage ??
-                  'Map too large for your tier. Upgrade or use a smaller area.',
-            ),
-            backgroundColor: Colors.red,
-            duration: const Duration(seconds: 5),
-          ),
+        _showError(
+          validation.errorMessage ??
+              'Map too large for your plan. Upgrade or use a smaller area.',
         );
         return;
       }
 
-      final geoText = utf8.decode(geoBytes);
-      final extension = (_selectedGeoFile!.extension ?? '').toLowerCase();
-      if (extension != 'geojson' && extension != 'json') {
-        throw Exception('Only GeoJSON imports are supported in this build.');
+      dynamic storedMapValue;
+      try {
+        storedMapValue = jsonDecode(utf8.decode(geoBytes));
+      } catch (_) {
+        _showError(
+          "That file isn't valid GeoJSON. Export the boundary as GeoJSON and try again.",
+        );
+        return;
       }
 
-      final storedMapValue = jsonDecode(geoText);
+      final geoProblem = GeoPolygonMath.validateBoundaryGeoJson(storedMapValue);
+      if (geoProblem != null) {
+        _showError(geoProblem);
+        return;
+      }
 
       String? orthomosaicUrl;
       String? orthomosaicWarning;
-      final orthoBytes = _selectedOrthoFile?.bytes;
-      if (_selectedOrthoFile != null && orthoBytes != null) {
-        final fileName =
-            '${widget.propertyId}_${DateTime.now().millisecondsSinceEpoch}_${_selectedOrthoFile!.name}';
-        final storagePath = fileName;
+      final orthoFile = _selectedOrthoFile;
+      final orthoBytes = _orthoBytes;
+      if (orthoFile != null && orthoBytes != null) {
+        final safeName = orthoFile.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        final storagePath =
+            '${widget.propertyId}_${DateTime.now().millisecondsSinceEpoch}_$safeName';
 
         try {
           await supabase.client.storage
@@ -166,7 +264,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
               .getPublicUrl(storagePath);
         } catch (e) {
           orthomosaicWarning =
-              'Boundary imported, but orthomosaic image could not be stored.';
+              'Map imported, but the preview image could not be uploaded.';
           _webodmLog.w('Orthomosaic upload error: $e');
         }
       }
@@ -190,16 +288,13 @@ class _WebODMScreenState extends State<WebODMScreen> {
       );
 
       widget.onMapImported();
-      Navigator.of(context).pop();
+      Navigator.of(context).pop(true);
     } catch (e) {
       _webodmLog.e('Map import error: $e');
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Import failed: $e'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      _showError(FriendlyError.message(
+        e,
+        fallback: 'Import failed. Check your connection and try again.',
+      ));
     } finally {
       if (mounted) {
         setState(() => _isImporting = false);
@@ -231,6 +326,8 @@ class _WebODMScreenState extends State<WebODMScreen> {
   }
 
   Widget _buildGuideCard() {
+    final scheme = Theme.of(context).colorScheme;
+    final mutedStyle = TextStyle(color: scheme.onSurfaceVariant);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -239,7 +336,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Upload your drone video here. After processing, download the KML/GeoJSON and orthomosaic preview.',
+            'Upload your drone video to WebODM. When it finishes, download the GeoJSON boundary and a PNG or JPG map preview.',
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 12),
@@ -247,19 +344,19 @@ class _WebODMScreenState extends State<WebODMScreen> {
             'Quick guide:\n'
             '1. Upload the drone video to WebODM Lightning.\n'
             '2. Let processing finish.\n'
-            '3. Download the KML or GeoJSON boundary output.\n'
-            '4. Download the orthomosaic preview image if available.\n'
-            '5. Come back here and import both files.',
+            '3. Download the GeoJSON boundary.\n'
+            '4. Download a PNG or JPG map preview if you want one.\n'
+            '5. Come back here and import them.',
           ),
           const SizedBox(height: 8),
-          const Text(
-            'Tier limits apply by file size and map area. Large maps may require an upgrade.',
-            style: TextStyle(color: Colors.black54),
+          Text(
+            'Plan limits apply to file size and map area. GeoJSON files can be up to 50 MB.',
+            style: mutedStyle,
           ),
           const SizedBox(height: 8),
           Text(
             'Property: ${widget.propertyName}',
-            style: const TextStyle(color: Colors.black54),
+            style: mutedStyle,
           ),
         ],
       ),
@@ -270,7 +367,9 @@ class _WebODMScreenState extends State<WebODMScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: Colors.grey.shade300)),
+        border: Border(
+          top: BorderSide(color: Theme.of(context).dividerColor),
+        ),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -300,7 +399,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
                       onPressed: _pickOrthomosaicFile,
                       icon: Icons.image_outlined,
                       label: _selectedOrthoFile == null
-                          ? 'Choose orthomosaic'
+                          ? 'Choose map preview (PNG or JPG)'
                           : _selectedOrthoFile!.name,
                       isCompactLayout: true,
                     ),
@@ -322,7 +421,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
                       onPressed: _pickOrthomosaicFile,
                       icon: Icons.image_outlined,
                       label: _selectedOrthoFile == null
-                          ? 'Choose orthomosaic'
+                          ? 'Choose map preview (PNG or JPG)'
                           : _selectedOrthoFile!.name,
                       isCompactLayout: false,
                     ),
