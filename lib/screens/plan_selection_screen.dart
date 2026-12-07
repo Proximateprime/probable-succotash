@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../constants/app_constants.dart';
 import '../models/plan_model.dart';
+import '../models/user_model.dart';
 import '../services/stripe_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
@@ -24,6 +25,78 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
   BillingPeriod _selectedPeriod = BillingPeriod.lifetime;
   bool _isProcessing = false;
   PlanType? _selectedPlan;
+  PlanType? _currentPlan;
+  String? _currentPlanName;
+  String? _currentRole;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCurrentPlan();
+  }
+
+  /// Reads the signed in user's tier so their current plan can be marked.
+  Future<void> _loadCurrentPlan() async {
+    final supabase = context.read<SupabaseService>();
+    if (supabase.currentUser == null) return;
+    final profile = await supabase.fetchCurrentUserProfile();
+    if (!mounted || profile == null) return;
+    final tier = UserProfile.normalizeTierValue(profile.tier);
+    PlanType? current;
+    for (final type in PlanType.values) {
+      if (_tierFromPlanType(type) == tier) current = type;
+    }
+    setState(() {
+      _currentPlan = current;
+      _currentPlanName = current != null
+          ? Plan.getPlanByType(current)?.name
+          : profile.getTierDisplayName();
+      _currentRole = profile.role;
+    });
+  }
+
+  Future<bool> _confirmSwitch(Plan plan) async {
+    final makesWorkerAdmin =
+        plan.type == PlanType.corporate && _currentRole == 'worker';
+    final current = _currentPlanName;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Switch to ${plan.name}?'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                current != null
+                    ? "You're on $current now. You can switch back anytime while CoverTrack is free."
+                    : 'You can switch back anytime while CoverTrack is free.',
+              ),
+              if (makesWorkerAdmin) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  "This makes you a company admin. You'll stop seeing jobs your company assigned to you.",
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Switch'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
 
   String _tierFromPlanType(PlanType planType) {
     switch (planType) {
@@ -68,6 +141,7 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
   }
 
   Future<void> _selectPlan(PlanType planType) async {
+    if (_isProcessing || planType == _currentPlan) return;
     final supabase = context.read<SupabaseService>();
 
     // Not signed in: send them to sign up first instead of failing.
@@ -78,7 +152,14 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
           builder: (_) => const LoginScreen(startInSignUpMode: true),
         ),
       );
+      if (mounted) _loadCurrentPlan();
       return;
+    }
+
+    final chosen = Plan.getPlanByType(planType);
+    if (_isFreeBeta && chosen != null) {
+      if (!await _confirmSwitch(chosen)) return;
+      if (!mounted || _isProcessing) return;
     }
 
     setState(() {
@@ -98,6 +179,10 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
         );
 
         if (!mounted) return;
+        setState(() {
+          _currentPlan = planType;
+          _currentPlanName = planName;
+        });
         _showMessage(
           '$planName is on. Free during beta.',
           color: Colors.green,
@@ -124,7 +209,7 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
 
       if (!success) {
         _showMessage(
-          "Couldn't open checkout. Check your connection and try again.",
+          "Checkout isn't available right now. Please try again later, or tap Contact support.",
           color: Colors.red,
         );
         return;
@@ -152,14 +237,16 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
   Widget _buildPlanCard(Plan plan) {
     final isSelected = _selectedPlan == plan.type;
     final isProcessing = _isProcessing && isSelected;
+    final isCurrent = _currentPlan == plan.type;
+    final isHighlighted = isSelected || isCurrent;
 
     return Card(
       elevation: isSelected ? 8 : 2,
       child: Container(
         decoration: BoxDecoration(
           border: Border.all(
-            color: isSelected ? AppTheme.primaryColor : Colors.grey[300]!,
-            width: isSelected ? 2 : 1,
+            color: isHighlighted ? AppTheme.primaryColor : Colors.grey[300]!,
+            width: isHighlighted ? 2 : 1,
           ),
           borderRadius: BorderRadius.circular(12),
         ),
@@ -230,7 +317,10 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: _isProcessing && !isSelected
+                  // Off for every plan while one is being changed, so a
+                  // double tap can't start two changes, and for the plan
+                  // the user is already on.
+                  onPressed: _isProcessing || isCurrent
                       ? null
                       : () => _selectPlan(plan.type),
                   style: ElevatedButton.styleFrom(
@@ -250,7 +340,9 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
                           ),
                         )
                       : Text(
-                          isSelected ? 'Selected' : 'Choose Plan',
+                          isCurrent
+                              ? 'Current plan'
+                              : (isSelected ? 'Selected' : 'Choose Plan'),
                           style: TextStyle(
                             color: isSelected ? Colors.white : Colors.black,
                           ),
@@ -384,7 +476,8 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
                   TextButton(
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute(
-                        builder: (_) => const BugReportScreen(),
+                        builder: (_) =>
+                            const BugReportScreen(title: 'Contact us'),
                       ),
                     ),
                     child: const Text('Contact support'),
