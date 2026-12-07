@@ -5,6 +5,7 @@ import '../models/user_model.dart';
 import '../models/property_model.dart';
 import '../models/session_model.dart';
 import '../constants/db_names.dart';
+import '../utils/crew_code.dart';
 import 'storage_service.dart';
 
 class MapLimitCheckResult {
@@ -215,11 +216,28 @@ class SupabaseService {
   }
 
   /// Workers a company admin can assign: the workers already on any of the
-  /// admin's properties. Add someone new with [findWorkerByEmail].
+  /// admin's properties, plus crew members who joined with the admin's code.
+  /// Add someone new with [findWorkerByEmail].
   Future<List<UserProfile>> fetchAssignableWorkers() async {
     final adminId = currentUserId;
     if (adminId == null) return [];
-    return fetchTeamWorkers(adminId);
+    final workers = await fetchTeamWorkers(adminId);
+    // Crew members who joined with a code but aren't on a property yet.
+    try {
+      final crewRows = await _client
+          .from(DbNames.profiles)
+          .select()
+          .eq('company_admin_id', adminId)
+          .eq('role', 'worker');
+      final knownIds = workers.map((w) => w.id).toSet();
+      for (final row in crewRows as List) {
+        final crew = UserProfile.fromJson(row as Map<String, dynamic>);
+        if (knownIds.add(crew.id)) workers.add(crew);
+      }
+    } catch (e) {
+      _logger.e('Fetch crew members error: $e');
+    }
+    return workers;
   }
 
   /// Look up a CoverTrack worker account by its exact email, for a company
@@ -256,27 +274,65 @@ class SupabaseService {
     }
   }
 
-  /// Dev/testing helper to switch current user's tier.
-  Future<void> updateCurrentUserTier(
-    String tier, {
-    String? role,
-  }) async {
+  /// Turns on a plan during the free beta. The server only accepts the
+  /// beta's plans and sets the role itself (migration 025,
+  /// ct_set_beta_plan): Corporate makes you a company admin, other plans
+  /// keep a crew member's role.
+  Future<void> setBetaPlan(String tier) async {
     if (currentUserId == null) {
       throw Exception(_signedOutMessage);
     }
 
     try {
       final normalizedTier = UserProfile.normalizeTierValue(tier);
-      final payload = <String, dynamic>{'tier': normalizedTier};
-      if (role != null && role.isNotEmpty) {
-        payload['role'] = role;
-      }
-
-      await _client.from(DbNames.profiles).update(payload).eq('id', currentUserId!);
-      _logger.i('Updated current user tier to: $normalizedTier (role: $role)');
+      await _client.rpc(
+        DbNames.setBetaPlan,
+        params: {'plan': normalizedTier},
+      );
+      _logger.i('Beta plan set to: $normalizedTier');
     } catch (e) {
-      _logger.e('Update current user tier error: $e');
+      _logger.e('Set beta plan error: $e');
       rethrow;
+    }
+  }
+
+  /// Makes a new join code for the signed-in company admin. It works for
+  /// [crewCodeValidDays] days (migration 025, ct_create_crew_invite).
+  Future<String> createCrewInvite() async {
+    if (currentUserId == null) {
+      throw Exception(_signedOutMessage);
+    }
+    try {
+      final response = await _client.rpc(DbNames.createCrewInvite);
+      final code = response?.toString() ?? '';
+      if (code.isEmpty) throw Exception('No code came back.');
+      return code;
+    } on PostgrestException catch (e) {
+      _logger.e('Create crew invite error: ${e.message}');
+      if (e.message.contains('company accounts only')) {
+        throw Exception('Only company admins can invite crew members.');
+      }
+      throw Exception("Couldn't make a code. Check your connection and try again.");
+    }
+  }
+
+  /// Joins the crew of the admin who made [code]. Returns the admin's name
+  /// to show (their email). Throws when the code is wrong, used or expired
+  /// (migration 025, ct_join_crew).
+  Future<String> joinCrew(String code) async {
+    if (currentUserId == null) {
+      throw Exception(_signedOutMessage);
+    }
+    try {
+      final response = await _client.rpc(
+        DbNames.joinCrew,
+        params: {'join_code': normalizeCrewCode(code)},
+      );
+      final name = response?.toString() ?? '';
+      return name.isEmpty ? 'your company' : name;
+    } on PostgrestException catch (e) {
+      _logger.e('Join crew error: ${e.message}');
+      throw Exception(e.message);
     }
   }
 

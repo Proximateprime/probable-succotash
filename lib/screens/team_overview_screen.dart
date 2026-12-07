@@ -6,6 +6,7 @@ import '../services/supabase_service.dart';
 import 'plan_selection_screen.dart';
 import 'property_detail_screen.dart';
 import '../widgets/app_ui.dart';
+import '../widgets/crew_invite_widgets.dart';
 
 class TeamOverviewScreen extends StatefulWidget {
   const TeamOverviewScreen({Key? key}) : super(key: key);
@@ -301,7 +302,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
                   // The team is everyone already on one of your properties,
                   // so a new worker is added by email from a property page.
                   const Text(
-                      'No workers yet. Open a property and tap Assign to worker to add someone by email.',
+                      'No crew members yet. Tap Invite a crew member at the top to send someone a code.',
                       style: TextStyle(color: Colors.grey))
                 else ...[
                   Wrap(
@@ -360,6 +361,13 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
       appBar: AppBar(
         title: const Text('Team overview'),
         elevation: 0,
+        actions: [
+          IconButton(
+            tooltip: 'Invite a crew member',
+            icon: const Icon(Icons.person_add_alt_1_outlined),
+            onPressed: () => showCrewInviteSheet(context),
+          ),
+        ],
       ),
       body: _buildBody(),
     );

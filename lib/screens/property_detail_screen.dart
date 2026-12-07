@@ -17,6 +17,7 @@ import '../utils/calendar_days.dart';
 import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
 import '../widgets/app_ui.dart';
+import '../widgets/crew_invite_widgets.dart';
 import '../widgets/orthomosaic_image.dart';
 import 'tracking_screen.dart';
 import 'webodm_screen.dart';
@@ -1249,7 +1250,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
               final email = emailController.text.trim().toLowerCase();
               if (email.isEmpty || !email.contains('@')) {
                 setModalState(() {
-                  sheetMessage = 'Enter the email address the worker signed up with.';
+                  sheetMessage = 'Enter the email address your crew member signed up with.';
                   sheetMessageIsError = true;
                 });
                 return;
@@ -1267,7 +1268,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   lookingUp = false;
                   if (worker == null) {
                     sheetMessage =
-                        'No CoverTrack worker account uses that email yet. Ask them to sign up first.';
+                        'No one on your crew uses that email yet. Tap Invite a crew member to send them a code.';
                     sheetMessageIsError = true;
                     return;
                   }
@@ -1308,7 +1309,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Assign to worker',
+                      'Assign to crew member',
                       style: Theme.of(sheetContext).textTheme.titleLarge,
                     ),
                     const SizedBox(height: 12),
@@ -1353,7 +1354,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                                   });
                                 },
                           icon: const Icon(Icons.person_add_alt_1_outlined),
-                          label: const Text('Add worker'),
+                          label: const Text('Add crew member'),
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -1375,7 +1376,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                             textInputAction: TextInputAction.done,
                             onSubmitted: (_) => addByEmail(),
                             decoration: const InputDecoration(
-                              hintText: 'worker@example.com',
+                              hintText: 'name@example.com',
                             ),
                           ),
                         ),
@@ -1408,6 +1409,20 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: saving
+                            ? null
+                            : () => showCrewInviteSheet(context),
+                        icon: const Icon(Icons.group_add_outlined),
+                        label: const Text('Invite a crew member'),
+                      ),
+                    ),
                     const SizedBox(height: 16),
                     Text(
                       'Assigned',
@@ -1415,7 +1430,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                     ),
                     const SizedBox(height: 6),
                     if (selectedWorkerIds.isEmpty)
-                      const Text('No workers assigned yet.')
+                      const Text('No crew members assigned yet.')
                     else
                       Wrap(
                         spacing: 8,
@@ -1430,7 +1445,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                           }
 
                           return InputChip(
-                            label: Text(worker?.email ?? 'Worker'),
+                            label: Text(worker?.email ?? 'Crew member'),
                             onDeleted: saving
                                 ? null
                                 : () {
@@ -1562,12 +1577,12 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       });
       _showSnackBar(
         AppSnackBar.success(
-          'Assignments saved for ${assignedTo.length} worker${assignedTo.length == 1 ? '' : 's'}.',
+          'Assignments saved for ${assignedTo.length} crew member${assignedTo.length == 1 ? '' : 's'}.',
         ),
       );
       return null;
     } catch (e) {
-      return _errorText(e, 'Could not save worker assignments.');
+      return _errorText(e, 'Could not save crew assignments.');
     } finally {
       if (mounted) setState(() => _isAssigning = false);
     }
@@ -2380,7 +2395,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
           if (_isCorporateAdmin)
             _setupButton(
               icon: Icons.group_outlined,
-              label: 'Assign to worker (${_property.assignedTo.length})',
+              label: 'Assign to crew member (${_property.assignedTo.length})',
               onPressed: _isAssigning ? null : _showAssignWorkersSheet,
             ),
         ],

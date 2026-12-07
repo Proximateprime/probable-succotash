@@ -29,6 +29,7 @@ import '../utils/sync_failure_text.dart';
 import '../utils/theme_controller.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/dashboard_widgets.dart';
+import '../widgets/crew_invite_widgets.dart';
 import '../widgets/orthomosaic_image.dart';
 import 'onboarding_screen.dart';
 import 'plan_selection_screen.dart';
@@ -746,9 +747,27 @@ class _HomeDashboardState extends State<HomeDashboard> {
       return;
     }
 
+    if (value == 'invite_crew') {
+      await showCrewInviteSheet(context);
+      return;
+    }
+
+    if (value == 'join_crew') {
+      await _joinCrew();
+      return;
+    }
+
     if (value == 'sign_out') {
       await _handleSignOut();
     }
+  }
+
+  Future<void> _joinCrew() async {
+    final name = await showJoinCrewDialog(context);
+    if (name == null || !mounted) return;
+    _showSnackBar(AppSnackBar.success("You're on $name's crew now."));
+    // The worker view comes from the reloaded profile.
+    await _loadData();
   }
 
   void _showDevTierSwitcher() {
@@ -801,8 +820,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
 
     try {
       final supabase = context.read<SupabaseService>();
-      final role = tierValue == 'corporate' ? 'corporate_admin' : 'hobbyist';
-      await supabase.updateCurrentUserTier(tierValue, role: role);
+      await supabase.setBetaPlan(tierValue);
       await _loadData();
 
       if (!mounted) return;
@@ -1114,6 +1132,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
   }
 
   bool get _isWorker => (_userProfile?.role ?? '').toLowerCase() == 'worker';
+
+  bool get _isCompanyAdmin =>
+      (_userProfile?.role ?? '').toLowerCase() == 'corporate_admin';
 
   /// Corporate admin view (team tab, team stats). Workers never get it.
   bool get _showCorporateView =>
@@ -4332,6 +4353,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
                 if (!_isWorker)
                   const PopupMenuItem(
                       value: 'upgrade', child: Text('Upgrade plan')),
+                if (_isCompanyAdmin)
+                  const PopupMenuItem(
+                      value: 'invite_crew',
+                      child: Text('Invite a crew member'))
+                else if (_userProfile != null)
+                  const PopupMenuItem(
+                      value: 'join_crew', child: Text('Join a crew')),
                 const PopupMenuDivider(),
                 const PopupMenuItem(value: 'sign_out', child: Text('Sign out')),
               ];
