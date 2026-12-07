@@ -1,4 +1,11 @@
 ﻿class AppConstants {
+  /// The live CoverTrack web app. Email links (password reset, sign-up
+  /// confirm) sent from the phone app open here.
+  static const String webAppUrl = String.fromEnvironment(
+    'WEB_APP_URL',
+    defaultValue: 'https://proximateprime.github.io/probable-succotash/',
+  );
+
   // CoverTrack's backend lives in the shared jarvis-apps Supabase project.
   // Override either value at build time with
   // --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...
