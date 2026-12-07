@@ -1,7 +1,7 @@
 -- 021: CoverTrack map-limit hardening, delete policies and team read access.
 --
--- NOT APPLIED to the live database. Review it, then run it in the Supabase
--- SQL editor (or `supabase db push`) when you are happy with it.
+-- Applied to the live jarvis-apps database on 2026-12-07 (as migration
+-- covertrack_rls_and_map_limits), with Mark's go-ahead, after PR 5 merged.
 --
 -- Safe to run more than once. Touches only ct_ objects, so QuoteDrop (pq_)
 -- and PlanMeter in the same project are unaffected.

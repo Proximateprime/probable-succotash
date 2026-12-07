@@ -371,13 +371,15 @@ class _PlanSelectionScreenState extends State<PlanSelectionScreen> {
                   color: AppTheme.primaryColor.withValues(alpha: 0.25),
                 ),
               ),
-              child: Row(
+              // Wrap, not Row, so the button drops below the text on small
+              // phones or with larger text instead of squashing it.
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Questions or problems? Send us a note.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                  Text(
+                    'Questions or problems? Send us a note.',
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                   TextButton(
                     onPressed: () => Navigator.of(context).push(

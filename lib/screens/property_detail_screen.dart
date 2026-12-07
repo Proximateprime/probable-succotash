@@ -376,12 +376,13 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
             ),
           DropdownButtonFormField<String>(
             initialValue: _selectedTreatmentType,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: 'Treatment Type'),
             items: _treatmentTypeOptions
                 .map(
                   (type) => DropdownMenuItem<String>(
                     value: type,
-                    child: Text(type),
+                    child: Text(type, overflow: TextOverflow.ellipsis),
                   ),
                 )
                 .toList(),
@@ -417,6 +418,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                 width: 98,
                 child: DropdownButtonFormField<String>(
                   initialValue: _amountUnit,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Unit'),
                   items: const [
                     DropdownMenuItem(value: 'gal', child: Text('gal')),
@@ -545,6 +547,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                 width: 130,
                 child: DropdownButtonFormField<int>(
                   initialValue: _frequencyDays,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Every'),
                   items: const [30, 60, 90]
                       .map(
@@ -766,6 +769,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                       width: 100,
                       child: DropdownButtonFormField<String>(
                         initialValue: unit,
+                        isExpanded: true,
                         decoration: const InputDecoration(labelText: 'Unit'),
                         items: const [
                           DropdownMenuItem(value: 'gal', child: Text('gal')),
