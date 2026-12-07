@@ -6,6 +6,7 @@ import '../models/property_model.dart';
 import '../models/session_model.dart';
 import '../constants/db_names.dart';
 import '../utils/crew_code.dart';
+import '../utils/paged_fetch.dart';
 import 'storage_service.dart';
 
 class MapLimitCheckResult {
@@ -997,15 +998,19 @@ class SupabaseService {
     required DateTime dateTo,
   }) async {
     try {
-      final response = await _client
-          .from(DbNames.trackingSessions)
-          .select()
-          .eq('user_id', userId)
-          .gte('start_time', dateFrom.toUtc().toIso8601String())
-          .lte('start_time', dateTo.toUtc().toIso8601String())
-          .order('start_time', ascending: false);
+      final rows = await fetchAllPages<dynamic>(
+        (from, to) async => await _client
+            .from(DbNames.trackingSessions)
+            .select()
+            .eq('user_id', userId)
+            .gte('start_time', dateFrom.toUtc().toIso8601String())
+            .lte('start_time', dateTo.toUtc().toIso8601String())
+            .order('start_time', ascending: false)
+            .order('id')
+            .range(from, to) as List,
+      );
 
-      return (response as List)
+      return rows
           .map((s) => TrackingSession.fromJson(s as Map<String, dynamic>))
           .toList();
     } catch (e) {
@@ -1032,16 +1037,20 @@ class SupabaseService {
       ];
       if (propertyIds.isEmpty) return {};
 
-      final rows = await _client
-          .from(DbNames.trackingSessions)
-          .select()
-          .inFilter('property_id', propertyIds)
-          .gte('start_time', dateFrom.toUtc().toIso8601String())
-          .lte('start_time', dateTo.toUtc().toIso8601String())
-          .order('start_time', ascending: false);
+      final rows = await fetchAllPages<dynamic>(
+        (from, to) async => await _client
+            .from(DbNames.trackingSessions)
+            .select()
+            .inFilter('property_id', propertyIds)
+            .gte('start_time', dateFrom.toUtc().toIso8601String())
+            .lte('start_time', dateTo.toUtc().toIso8601String())
+            .order('start_time', ascending: false)
+            .order('id')
+            .range(from, to) as List,
+      );
 
       final Map<String, List<TrackingSession>> teamSessions = {};
-      for (final row in rows as List) {
+      for (final row in rows) {
         final session = TrackingSession.fromJson(row as Map<String, dynamic>);
         teamSessions.putIfAbsent(session.userId, () => []).add(session);
       }
