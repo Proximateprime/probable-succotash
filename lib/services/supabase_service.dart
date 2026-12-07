@@ -32,6 +32,9 @@ class SupabaseService {
   SupabaseService._internal();
 
   late SupabaseClient _client;
+
+  static const String _signedOutMessage =
+      'You are signed out. Please sign in again.';
   final Logger _logger = Logger();
 
   Future<void> initialize({
@@ -250,7 +253,7 @@ class SupabaseService {
     String? role,
   }) async {
     if (currentUserId == null) {
-      throw Exception('No authenticated user');
+      throw Exception(_signedOutMessage);
     }
 
     try {
@@ -270,7 +273,7 @@ class SupabaseService {
 
   Future<void> updateCurrentUserOverlapThreshold(double threshold) async {
     if (currentUserId == null) {
-      throw Exception('No authenticated user');
+      throw Exception(_signedOutMessage);
     }
 
     try {
@@ -287,7 +290,7 @@ class SupabaseService {
   /// Mark first login as complete (set first_login = false)
   Future<void> markFirstLoginComplete() async {
     if (currentUserId == null) {
-      throw Exception('No authenticated user');
+      throw Exception(_signedOutMessage);
     }
 
     try {
@@ -304,7 +307,7 @@ class SupabaseService {
 
   Future<void> updateHasSeenOnboarding(bool shouldShow) async {
     if (currentUserId == null) {
-      throw Exception('No authenticated user');
+      throw Exception(_signedOutMessage);
     }
 
     try {
@@ -388,7 +391,7 @@ class SupabaseService {
   }) async {
     final effectiveUserId = userId ?? currentUserId;
     if (effectiveUserId == null) {
-      throw Exception('No authenticated user');
+      throw Exception(_signedOutMessage);
     }
 
     if (refreshCount && effectiveUserId == currentUserId) {

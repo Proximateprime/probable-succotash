@@ -167,6 +167,8 @@ class AppTheme {
       seedColor: primaryColorOnDark,
       brightness: Brightness.dark,
       primary: primaryColorOnDark,
+      // Dark text on the light green, for readable filled buttons.
+      onPrimary: Colors.black,
       secondary: accentBlue,
       surface: const Color(0xFF1D1D1D),
       onSurface: Colors.white,
@@ -195,7 +197,8 @@ class AppTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: primaryColorOnDark,
-          foregroundColor: Colors.white,
+          // White on this light green is hard to read (about 2.7:1).
+          foregroundColor: Colors.black87,
           minimumSize: const Size(0, 56),
           textStyle: baseTextTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w600,

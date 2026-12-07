@@ -200,7 +200,12 @@ class _LandingCtaButtonState extends State<LandingCtaButton> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final background = widget.filled ? colorScheme.primary : Colors.transparent;
-    final foreground = widget.filled ? Colors.white : colorScheme.onSurface;
+    // The dark theme's green is light, so filled buttons there use dark
+    // text to stay readable.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final foreground = widget.filled
+        ? (isDark ? Colors.black87 : Colors.white)
+        : colorScheme.onSurface;
 
     // Labels may wrap to a second line rather than being cut off.
     final child = widget.icon == null

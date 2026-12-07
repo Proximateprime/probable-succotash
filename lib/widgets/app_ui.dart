@@ -174,7 +174,11 @@ class AppSnackBar {
         children: [
           Icon(icon, size: 18, color: Colors.white),
           const SizedBox(width: 10),
-          Expanded(child: Text(message)),
+          // White on every background: the theme's default snack bar text
+          // is dark in dark mode, which is unreadable on these colours.
+          Expanded(
+            child: Text(message, style: const TextStyle(color: Colors.white)),
+          ),
         ],
       ),
       backgroundColor: backgroundColor,

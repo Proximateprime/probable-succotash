@@ -275,7 +275,9 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                   controller: _notesController,
                   maxLines: 4,
                   decoration: const InputDecoration(
-                    labelText: 'Add Notes',
+                    labelText: 'Notes (optional)',
+                    hintText: 'Gate code, weather, anything the client should know',
+                    alignLabelWithHint: true,
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -312,10 +314,8 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
                 Row(
                   children: [
                     Expanded(
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: Colors.green.shade700,
-                        ),
+                      // Same size and style as Skip PDF beside it.
+                      child: ElevatedButton(
                         // Wait for a photo upload to finish so it isn't left
                         // out of the job and the PDF.
                         onPressed: _isUploadingPhoto
