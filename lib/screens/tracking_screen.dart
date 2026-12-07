@@ -1977,6 +1977,22 @@ class _TrackingScreenState extends State<TrackingScreen>
               ? summary.overlapSavingsEstimate
               : null,
           applicationRateUnit: summary.applicationRateUnit,
+          // A job saved offline isn't on the server yet, so the PDF uses
+          // the phone's copy for times, checklist and no-spray zones.
+          localSession: TrackingSession(
+            id: widget.sessionId,
+            propertyId: widget.propertyId,
+            userId: '',
+            startTime: _sessionStartedAt,
+            endTime: _paths.isNotEmpty ? _paths.last.timestamp : DateTime.now(),
+            paths: List<TrackingPath>.of(_paths),
+            swathWidthFeet: _swathWidthFeet,
+            createdAt: _sessionStartedAt,
+            partialCompletionReason:
+                summary.partialCompletionReason,
+            checklistData: summary.checklistData,
+          ),
+          localProperty: _property,
         ),
       ),
     ).then((_) {
