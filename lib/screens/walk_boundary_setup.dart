@@ -93,12 +93,17 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
   }) async {
     final supabase = context.read<SupabaseService>();
 
-    if (boundaryPoints == null || boundaryPoints.length < 4) {
+    // Only an explicit null clears the boundary. A ring that is too short is
+    // a mistake, and must never wipe the saved boundary.
+    if (boundaryPoints == null) {
       await supabase.updateOuterBoundary(
         propertyId: widget.property.id,
         outerBoundary: null,
       );
       return;
+    }
+    if (boundaryPoints.length < 4) {
+      throw Exception('A boundary needs at least 3 corners.');
     }
 
     await supabase.updateOuterBoundary(
@@ -114,8 +119,9 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Set Up Boundary')),
-      body: Padding(
+      appBar: AppBar(title: const Text('Set up boundary')),
+      // Scrolls so the three options fit small phones with large text.
+      body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -128,7 +134,7 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
             // ── Option 1: Walk GPS perimeter ─────────────────────────────
             _BoundaryOptionCard(
               icon: Icons.directions_walk,
-              title: 'Walked GPS Perimeter',
+              title: 'Walked GPS perimeter',
               subtitle: 'Walk around the property edge while GPS records the boundary.',
               color: const Color(0xFF2E7D32),
               onTap: _saving
@@ -146,7 +152,7 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
             // ── Option 2: Box / property boundary ────────────────────────
             _BoundaryOptionCard(
               icon: Icons.crop_square_outlined,
-              title: 'Box / Property Boundary',
+              title: 'Box or property boundary',
               subtitle:
                   'Tap two diagonal corners on the satellite map to define a rectangle.',
               color: const Color(0xFF1565C0),
@@ -165,7 +171,7 @@ class _WalkBoundarySetupScreenState extends State<WalkBoundarySetupScreen> {
             // ── Option 3: Manual tap-draw (advanced) ────────────────────
             _BoundaryOptionCard(
               icon: Icons.edit_location_alt_outlined,
-              title: 'Manual Tap-Draw',
+              title: 'Manual tap draw',
               subtitle: 'Tap individual points on the map to trace any boundary shape.',
               color: const Color(0xFF6A1B9A),
               onTap: _saving

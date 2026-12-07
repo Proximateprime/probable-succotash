@@ -77,11 +77,11 @@ extension DateRangeExt on DateRange {
   String get label {
     switch (this) {
       case DateRange.last7Days:
-        return 'Last 7 Days';
+        return 'Last 7 days';
       case DateRange.last30Days:
-        return 'Last 30 Days';
+        return 'Last 30 days';
       case DateRange.allTime:
-        return 'All Time';
+        return 'All time';
     }
   }
 

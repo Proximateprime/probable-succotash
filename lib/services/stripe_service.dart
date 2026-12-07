@@ -1,22 +1,34 @@
 ﻿import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../constants/app_constants.dart';
 import '../models/plan_model.dart';
 
 class StripePaymentService {
   final Logger _logger = Logger();
 
+  /// True while the free beta is on. The plan screen never calls checkout
+  /// then; this is a second guard so no other caller can start a charge.
+  static bool get checkoutDisabled =>
+      AppConstants.enableFreeBetaPlanActivation;
+
   /// Calls the Supabase Edge Function to create a Stripe Checkout Session and
   /// opens the resulting URL in the device browser.
   ///
   /// Returns true if the URL was launched successfully.
-  /// In beta mode (enableFreeBetaPlanActivation = true) this is bypassed.
+  /// In beta mode (enableFreeBetaPlanActivation = true) nothing is charged:
+  /// this returns false without contacting the server.
   Future<bool> initiateCheckout({
     required PlanType planType,
     required BillingPeriod billingPeriod,
     required String userEmail,
     required String userId,
   }) async {
+    if (checkoutDisabled) {
+      _logger.w('Checkout is off during the free beta.');
+      return false;
+    }
+
     final plan = Plan.getPlanByType(planType);
     if (plan == null) {
       _logger.e('Invalid plan type: $planType');

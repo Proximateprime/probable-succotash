@@ -13,6 +13,7 @@ import '../models/analytics_model.dart';
 import '../models/session_model.dart';
 import '../models/user_model.dart';
 import '../services/supabase_service.dart';
+import '../utils/calendar_days.dart';
 import '../utils/session_stats.dart';
 import '../widgets/app_ui.dart';
 
@@ -29,6 +30,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   UserProfile? _currentUser;
   bool _isLoading = true;
+  bool _loadFailed = false;
+  // Bumped on every load so an older, slower load can't overwrite a newer
+  // date range's numbers.
+  int _loadGeneration = 0;
   DateRange _selectedRange = DateRange.last30Days;
   DateTimeRange? _customRange;
 
@@ -45,13 +50,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Future<void> _loadAnalytics() async {
+    final generation = ++_loadGeneration;
+    bool isStale() => !mounted || generation != _loadGeneration;
     setState(() => _isLoading = true);
 
     try {
       final supabase = context.read<SupabaseService>();
       final profile = await supabase.fetchCurrentUserProfile();
 
-      if (!mounted) return;
+      if (isStale()) return;
       final userId = supabase.currentUserId;
       if (profile == null || userId == null) {
         setState(() {
@@ -59,6 +66,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           _sessions = [];
           _workerStats = [];
           _summary = AnalyticsSummary.empty();
+          // Signed in but no profile came back: that's a failed load.
+          _loadFailed = userId != null;
           _isLoading = false;
         });
         return;
@@ -115,9 +124,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           ..sort((a, b) =>
               b.averageCoveragePercent.compareTo(a.averageCoveragePercent));
 
-        if (!mounted) return;
+        if (isStale()) return;
         setState(() {
           _currentUser = profile;
+          _loadFailed = false;
           _sessions = mergedSessions;
           _workerStats = workerStats;
           _rangeFrom = dateFrom;
@@ -136,9 +146,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           dateTo: dateTo,
         );
 
-        if (!mounted) return;
+        if (isStale()) return;
         setState(() {
           _currentUser = profile;
+          _loadFailed = false;
           _sessions = List<TrackingSession>.of(sessions)
             ..sort((a, b) => a.startTime.compareTo(b.startTime));
           _workerStats = [];
@@ -154,8 +165,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       }
     } catch (e) {
       debugPrint('Analytics load failed: $e');
-      if (!mounted) return;
-      setState(() => _isLoading = false);
+      if (!mounted || generation != _loadGeneration) return;
+      // Don't leave the last range's numbers under the new range's label.
+      setState(() {
+        _sessions = [];
+        _workerStats = [];
+        _summary = AnalyticsSummary.empty();
+        _loadFailed = true;
+        _isLoading = false;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         AppSnackBar.error(
             "Couldn't load analytics. Pull down to try again."),
@@ -363,11 +381,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   /// Whole calendar days from [from] to [to], ignoring daylight saving.
-  static int _dayOffset(DateTime from, DateTime to) {
-    return DateTime.utc(to.year, to.month, to.day)
-        .difference(DateTime.utc(from.year, from.month, from.day))
-        .inDays;
-  }
+  static int _dayOffset(DateTime from, DateTime to) =>
+      CalendarDays.between(from, to);
 
   /// First day shown on the chart. For "All Time" this is the first job.
   DateTime _chartStartDay() {
@@ -416,10 +431,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Widget _buildDateRangePicker() {
     final range = _effectiveRange();
+    // Show the start's year too when the range crosses into a new year.
+    final startFormat = range.start.year == range.end.year
+        ? DateFormat.MMMd()
+        : DateFormat.yMMMd();
     final rangeLabel = _customRange == null &&
             _selectedRange == DateRange.allTime
         ? 'Pick dates'
-        : '${DateFormat.MMMd().format(range.start)} - ${DateFormat.yMMMd().format(range.end)}';
+        : '${startFormat.format(range.start)} to ${DateFormat.yMMMd().format(range.end)}';
 
     return AppCard(
       child: Column(
@@ -429,7 +448,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             initialValue: _selectedRange,
             isExpanded: true,
             decoration: const InputDecoration(
-              labelText: 'Date Range',
+              labelText: 'Date range',
               border: InputBorder.none,
             ),
             items: DateRange.values
@@ -515,17 +534,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   Widget _buildSummaryCards() {
     final cards = [
       _buildStatCard(
-        label: 'Total Acres',
+        label: 'Total acres',
         value: _summary.totalAcresCovered.toStringAsFixed(1),
         icon: Icons.landscape_outlined,
       ),
       _buildStatCard(
-        label: 'Average Coverage',
+        label: 'Average coverage',
         value: '${_summary.averageCoveragePercent.toStringAsFixed(1)}%',
         icon: Icons.track_changes,
       ),
       _buildStatCard(
-        label: 'Total Time',
+        label: 'Total time',
         value: _formatMinutes(_summary.totalTrackedMinutes),
         icon: Icons.schedule,
       ),
@@ -572,7 +591,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Acres Over Time',
+            'Acres over time',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 4),
@@ -679,13 +698,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     if (_currentUser?.role != 'corporate_admin') {
       return const SizedBox.shrink();
     }
+    // A worker with no jobs has no average; a 0% bar would read as bad work.
+    final chartStats =
+        _workerStats.where((stat) => stat.sessionCount > 0).toList();
 
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Worker Average Coverage',
+            'Average coverage by worker',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 4),
@@ -696,7 +718,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           const SizedBox(height: 18),
           SizedBox(
             height: 240,
-            child: _workerStats.isEmpty
+            child: chartStats.isEmpty
                 ? _buildEmptyState('No team jobs in this date range yet.')
                 : BarChart(
                     BarChartData(
@@ -736,10 +758,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                             reservedSize: 42,
                             getTitlesWidget: (value, meta) {
                               final index = value.toInt();
-                              if (index < 0 || index >= _workerStats.length) {
+                              if (index < 0 || index >= chartStats.length) {
                                 return const SizedBox.shrink();
                               }
-                              final label = _workerStats[index]
+                              final label = chartStats[index]
                                   .workerEmail
                                   .split('@')
                                   .first;
@@ -762,12 +784,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         ),
                       ),
                       barGroups: List.generate(
-                        _workerStats.length,
+                        chartStats.length,
                         (index) => BarChartGroupData(
                           x: index,
                           barRods: [
                             BarChartRodData(
-                              toY: _workerStats[index].averageCoveragePercent,
+                              toY: chartStats[index]
+                                  .averageCoveragePercent
+                                  .clamp(0.0, 100.0)
+                                  .toDouble(),
                               color: Theme.of(context).colorScheme.primary,
                               width: 20,
                               borderRadius: BorderRadius.circular(6),
@@ -793,7 +818,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Worker Breakdown',
+            'Worker breakdown',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 16),
@@ -808,7 +833,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 ),
                 columns: const [
                   DataColumn(label: Text('Worker')),
-                  DataColumn(label: Text('Sessions')),
+                  DataColumn(label: Text('Jobs')),
                   DataColumn(label: Text('Avg %')),
                   DataColumn(label: Text('Acres')),
                   DataColumn(label: Text('Time')),
@@ -881,10 +906,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 children: [
                   _buildDateRangePicker(),
                   const SizedBox(height: 16),
-                  _buildSummaryCards(),
-                  const SizedBox(height: 16),
-                  _buildLineChart(),
-                  if (_currentUser?.role == 'corporate_admin') ...[
+                  if (_loadFailed)
+                    AppCard(
+                      child: _buildEmptyState(
+                          "Couldn't load your jobs for these dates. Pull down to try again."),
+                    )
+                  else ...[
+                    _buildSummaryCards(),
+                    const SizedBox(height: 16),
+                    _buildLineChart(),
+                  ],
+                  if (!_loadFailed &&
+                      _currentUser?.role == 'corporate_admin') ...[
                     const SizedBox(height: 16),
                     _buildWorkerBarChart(),
                     const SizedBox(height: 16),

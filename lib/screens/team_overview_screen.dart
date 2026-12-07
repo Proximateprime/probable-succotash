@@ -283,7 +283,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setState) => AlertDialog(
-          title: const Text('Assign Workers'),
+          title: const Text('Assign workers'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -298,8 +298,10 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
                 ),
                 const SizedBox(height: 16),
                 if (_allWorkers.isEmpty)
+                  // The team is everyone already on one of your properties,
+                  // so a new worker is added by email from a property page.
                   const Text(
-                      'No team members yet. Workers who join your company show up here.',
+                      'No workers yet. Open a property and tap Assign to worker to add someone by email.',
                       style: TextStyle(color: Colors.grey))
                 else ...[
                   Wrap(
@@ -356,7 +358,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Team Overview'),
+        title: const Text('Team overview'),
         elevation: 0,
       ),
       body: _buildBody(),
@@ -374,7 +376,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
           const SizedBox(height: 24),
           // Properties with assignments
           Text(
-            'All Properties',
+            'All properties',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
@@ -440,7 +442,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              'Assigned Workers (${assignedWorkers.length})',
+                              'Assigned workers (${assignedWorkers.length})',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13,
@@ -500,7 +502,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
                                 : () =>
                                     _showAssignmentDialog(property),
                             icon: const Icon(Icons.edit),
-                            label: const Text('Manage Workers'),
+                            label: const Text('Manage workers'),
                           ),
                         ),
                       ],
@@ -517,8 +519,9 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
 
   Widget _buildSummaryCards() {
     final int totalWorkers = _allWorkers.length;
+    // Same rule as each property card, so the counts agree with the list.
     final int propertiesWithWorkers =
-        _properties.where((p) => p.assignedTo.isNotEmpty).length;
+        _properties.where((p) => _assignedWorkersFor(p).isNotEmpty).length;
     final int activeWorkers = _allWorkers
         .where(
           (w) => _properties.any((p) => p.assignedTo.contains(w.id)),
@@ -526,14 +529,14 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
         .length;
 
     final stats = <({String label, int value, Color? color})>[
-      (label: 'Total Properties', value: _properties.length, color: null),
-      (label: 'Team Members', value: totalWorkers, color: null),
+      (label: 'Total properties', value: _properties.length, color: null),
+      (label: 'Team members', value: totalWorkers, color: null),
       (
-        label: 'Assigned Properties',
+        label: 'Assigned properties',
         value: propertiesWithWorkers,
         color: Colors.green,
       ),
-      (label: 'Active Workers', value: activeWorkers, color: Colors.deepPurple),
+      (label: 'Active workers', value: activeWorkers, color: Colors.deepPurple),
     ];
 
     // Two cards per row so the numbers fit on small phones.

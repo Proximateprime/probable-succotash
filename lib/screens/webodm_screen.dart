@@ -224,7 +224,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
       if (!validation.isValid) {
         _showError(
           validation.errorMessage ??
-              'Map too large for your plan. Upgrade or use a smaller area.',
+              'This map is too big for your plan. Use a smaller area, or upgrade your plan.',
         );
         return;
       }
@@ -269,11 +269,16 @@ class _WebODMScreenState extends State<WebODMScreen> {
         }
       }
 
+      // The preview is stretched over the map's outline. When a new image
+      // was chosen but didn't upload, drop the old one rather than show it
+      // over a different outline.
+      final clearOldPreview = orthoFile != null && orthomosaicUrl == null;
       await supabase.updateProperty(
         widget.propertyId,
         {
           'map_geojson': storedMapValue,
-          if (orthomosaicUrl != null) 'orthomosaic_url': orthomosaicUrl,
+          if (orthomosaicUrl != null || clearOldPreview)
+            'orthomosaic_url': orthomosaicUrl,
         },
       );
 
@@ -281,7 +286,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(orthomosaicWarning ?? 'Map ready for tracking!'),
+          content: Text(orthomosaicWarning ?? 'Map ready for tracking.'),
           backgroundColor:
               orthomosaicWarning == null ? Colors.green : Colors.orange,
         ),
@@ -416,7 +421,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Import Processed Map',
+                'Import processed map',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 12),
@@ -476,7 +481,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
                           width: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Import Processed Map'),
+                      : const Text('Import processed map'),
                 ),
               ),
             ],
@@ -492,7 +497,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Add New Map'),
+        title: const Text('Add new map'),
       ),
       body: Column(
         children: [

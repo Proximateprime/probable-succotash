@@ -13,6 +13,7 @@ import '../models/user_model.dart';
 import '../models/exclusion_zone_model.dart';
 import '../services/recommended_path_service.dart';
 import '../services/supabase_service.dart';
+import '../utils/calendar_days.dart';
 import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
 import '../widgets/app_ui.dart';
@@ -297,7 +298,9 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       return;
     }
 
-    final nextDue = _lastApplicationDate.add(Duration(days: _frequencyDays));
+    // Calendar days: adding 24 hour days lands a day early after a clock
+    // change.
+    final nextDue = CalendarDays.addDays(_lastApplicationDate, _frequencyDays);
 
     if (_isSavingTreatment) return;
     try {
@@ -944,14 +947,12 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
   Future<void> _showMapLimitUpgradeDialog(MapLimitCheckResult limit) async {
     if (!mounted) return;
 
-    final maxLabel = limit.maxMaps < 0 ? 'Unlimited' : '${limit.maxMaps}';
-    final message =
-        'Max maps reached - upgrade? (${limit.activeCount}/$maxLabel)';
+    final message = mapLimitReachedMessage(limit.activeCount, limit.maxMaps);
 
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Map Limit Reached'),
+        title: const Text('Map limit reached'),
         content: Text(message),
         actions: [
           TextButton(

@@ -28,8 +28,8 @@ class _TierLimits {
 class MapImportValidator {
   static const int _mb = 1024 * 1024;
   static const double _sqmPerAcre = 4046.8564224;
-  static const String _upgradeMessage =
-      'Map too large for your tier. Upgrade or use a smaller area.';
+  static const String _tryAgainHint =
+      'Use a smaller area, or upgrade your plan.';
 
   static MapImportValidationResult validate({
     required String tier,
@@ -43,8 +43,8 @@ class MapImportValidator {
     if (totalBytes > limits.maxBytes) {
       return MapImportValidationResult(
         isValid: false,
-        errorMessage:
-            '$_upgradeMessage (File size exceeds ${_formatMb(limits.maxBytes)} MB limit.)',
+        errorMessage: 'These files add up to ${_formatMb(totalBytes)} MB. '
+            'Your plan allows ${_formatMb(limits.maxBytes)} MB. $_tryAgainHint',
       );
     }
 
@@ -59,7 +59,8 @@ class MapImportValidator {
       return MapImportValidationResult(
         isValid: false,
         errorMessage:
-            '$_upgradeMessage (Estimated area ${estimatedAreaAcres.toStringAsFixed(1)} acres exceeds ${limits.maxAreaAcres!.toStringAsFixed(0)}-acre limit.)',
+            'This map covers about ${estimatedAreaAcres.toStringAsFixed(1)} acres. '
+            'Your plan allows ${limits.maxAreaAcres!.toStringAsFixed(0)} acres. $_tryAgainHint',
         estimatedAreaAcres: estimatedAreaAcres,
       );
     }
@@ -113,7 +114,9 @@ class MapImportValidator {
     return const _TierLimits(maxBytes: 50 * _mb, maxAreaAcres: 5);
   }
 
-  static double _formatMb(int bytes) => bytes / _mb;
+  /// Whole megabytes, rounded up so a file just over the limit never reads
+  /// as equal to it.
+  static String _formatMb(int bytes) => (bytes / _mb).ceil().toString();
 
   static double? _estimateAreaAcres({
     required List<int> geoFileBytes,

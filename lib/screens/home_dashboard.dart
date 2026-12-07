@@ -21,6 +21,7 @@ import '../services/network_status_service.dart';
 import '../services/offline_session_service.dart';
 import '../services/supabase_service.dart';
 import '../services/weather_service.dart';
+import '../utils/calendar_days.dart';
 import '../utils/local_storage_service.dart';
 import '../utils/map_tile_defaults.dart';
 import '../utils/session_stats.dart';
@@ -1168,7 +1169,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
   String _upcomingDueLabel(DateTime dueDate) {
     final today = DateTime.now();
     final normalizedToday = DateTime(today.year, today.month, today.day);
-    final diffDays = dueDate.difference(normalizedToday).inDays;
+    // Calendar days, so a clock change doesn't make it a day short.
+    final diffDays = CalendarDays.between(normalizedToday, dueDate);
 
     if (diffDays < 0) {
       final overdue = diffDays.abs();

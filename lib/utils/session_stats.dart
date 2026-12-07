@@ -1,4 +1,5 @@
 import '../models/session_model.dart';
+import 'calendar_days.dart';
 import 'coverage_geometry.dart';
 
 /// Shared numbers about a finished job, so the dashboard, analytics and the
@@ -57,6 +58,6 @@ class SessionStats {
   /// `rangeStart(6)` plus today gives 7 calendar days.
   static DateTime rangeStart(int daysBack, {DateTime? now}) {
     final n = now ?? DateTime.now();
-    return DateTime(n.year, n.month, n.day).subtract(Duration(days: daysBack));
+    return CalendarDays.addDays(DateTime(n.year, n.month, n.day), -daysBack);
   }
 }
