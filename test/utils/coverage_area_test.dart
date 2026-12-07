@@ -143,4 +143,24 @@ void main() {
     expect(est.coveragePercent, 0);
     expect(est.targetAreaSqMeters, 0);
   });
+
+  test('overlapping spray shapes (hose fans) count their ground once', () {
+    final fan = square(0, 0, 10);
+    final once = estimateCoverage(
+      points: const [],
+      swathWidthMeters: 1,
+      sprayedRings: [fan],
+      targetRings: [square(0, 0, 100)],
+    );
+    final repeated = estimateCoverage(
+      points: const [],
+      swathWidthMeters: 1,
+      sprayedRings: [fan, fan, square(5, 0, 10)],
+      targetRings: [square(0, 0, 100)],
+    );
+    expect(once.coveredTargetSqMeters, closeTo(100, 4));
+    expect(once.coveragePercent, closeTo(1, 0.1));
+    // Two 10 x 10 squares overlapping by half: 150 m2, not 300.
+    expect(repeated.coveredTargetSqMeters, closeTo(150, 6));
+  });
 }

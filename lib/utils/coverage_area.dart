@@ -47,7 +47,9 @@ const double _earthRadiusMeters = 6378137.0;
 /// [points].
 ///
 /// The hop into every index in [gapStarts] (a pause or GPS gap) is not
-/// sprayed. [targetRings] are the areas to cover (a point inside any of them
+/// sprayed. [sprayedRings] are extra sprayed shapes, such as the fan a hose
+/// or spot sprayer reaches from each spot; overlapping shapes count once
+/// too. [targetRings] are the areas to cover (a point inside any of them
 /// counts); [excludedRings] are cut out of them. With no target rings only
 /// [CoverageEstimate.sweptAreaSqMeters] is filled in.
 ///
@@ -58,6 +60,7 @@ CoverageEstimate estimateCoverage({
   required List<GeoPoint> points,
   Set<int> gapStarts = const {},
   required double swathWidthMeters,
+  List<List<GeoPoint>> sprayedRings = const [],
   List<List<GeoPoint>> targetRings = const [],
   List<List<GeoPoint>> excludedRings = const [],
   int maxCells = 400000,
@@ -66,10 +69,15 @@ CoverageEstimate estimateCoverage({
   final exclusions = excludedRings.where((r) => r.length >= 3).toList();
   final halfWidth = math.max(0.25, swathWidthMeters / 2);
 
-  if (points.isEmpty && targets.isEmpty) return CoverageEstimate.empty;
+  final sprayedShapes = sprayedRings.where((r) => r.length >= 3).toList();
+  if (points.isEmpty && targets.isEmpty && sprayedShapes.isEmpty) {
+    return CoverageEstimate.empty;
+  }
 
   // Local flat projection around a fixed origin, in meters.
-  final origin = targets.isNotEmpty ? targets.first.first : points.first;
+  final origin = targets.isNotEmpty
+      ? targets.first.first
+      : (points.isNotEmpty ? points.first : sprayedShapes.first.first);
   final cosLat = math.cos(origin.latitude * math.pi / 180).abs();
   double toX(GeoPoint p) =>
       (p.longitude - origin.longitude) * math.pi / 180 * _earthRadiusMeters *
@@ -96,6 +104,10 @@ CoverageEstimate estimateCoverage({
   List<List<double>> project(List<GeoPoint> ring) => [
         for (final p in ring) [toX(p), toY(p)],
       ];
+  final sprayedXY = sprayedShapes.map(project).toList();
+  for (final ring in sprayedXY) {
+    sweptEstimate += _shoelace(ring).abs();
+  }
   final targetXY = targets.map(project).toList();
   final exclusionXY = exclusions.map(project).toList();
 
@@ -125,6 +137,9 @@ CoverageEstimate estimateCoverage({
   final swept = <int>{};
   for (final seg in segments) {
     _markCapsule(seg, halfWidth, cell, swept);
+  }
+  for (final ring in sprayedXY) {
+    _markRing(ring, cell, swept);
   }
 
   if (targetXY.isEmpty) {
@@ -284,6 +299,48 @@ void _fillRing(
       final iEnd = math.min(width - 1, (xs[k + 1] / cell - 0.5).floor() - ix0);
       for (var i = iStart; i <= iEnd; i++) {
         mask[row * width + i] = value;
+      }
+    }
+  }
+}
+
+double _shoelace(List<List<double>> ring) {
+  var sum = 0.0;
+  for (var k = 0; k < ring.length; k++) {
+    final p = ring[k];
+    final q = ring[(k + 1) % ring.length];
+    sum += p[0] * q[1] - q[0] * p[1];
+  }
+  return sum / 2;
+}
+
+/// Adds every cell whose centre is inside [ring] (even-odd rule) to [out].
+void _markRing(List<List<double>> ring, double cell, Set<int> out) {
+  var minY = double.infinity, maxY = -double.infinity;
+  for (final p in ring) {
+    minY = math.min(minY, p[1]);
+    maxY = math.max(maxY, p[1]);
+  }
+  final jStart = (minY / cell - 0.5).ceil();
+  final jEnd = (maxY / cell - 0.5).floor();
+  final n = ring.length;
+  for (var j = jStart; j <= jEnd; j++) {
+    final y = (j + 0.5) * cell;
+    final xs = <double>[];
+    for (var k = 0; k < n; k++) {
+      final p = ring[k];
+      final q = ring[(k + 1) % n];
+      if ((p[1] > y) != (q[1] > y)) {
+        xs.add(p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]));
+      }
+    }
+    if (xs.length < 2) continue;
+    xs.sort();
+    for (var k = 0; k + 1 < xs.length; k += 2) {
+      final iStart = (xs[k] / cell - 0.5).ceil();
+      final iEnd = (xs[k + 1] / cell - 0.5).floor();
+      for (var i = iStart; i <= iEnd; i++) {
+        out.add(_key(i, j));
       }
     }
   }

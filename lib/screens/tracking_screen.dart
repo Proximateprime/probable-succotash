@@ -2490,12 +2490,10 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   double _estimatedUniqueCoverageAreaSqMeters() {
     if (_reachModeEnabled) {
-      final polygons = _reachCoveragePolygons();
-      final total = polygons.fold<double>(
-        0,
-        (sum, polygon) => sum + _polygonAreaSqMeters(polygon),
+      return math.min(
+        _trueCoverage().sweptAreaSqMeters,
+        _estimatedSprayedAreaSqMeters(),
       );
-      return math.min(total, _estimatedSprayedAreaSqMeters());
     }
 
     // Ground under the swath, each spot counted once. Distance x swath
@@ -3082,11 +3080,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     if (_paths.length < 2) return 0;
     final estimate = _trueCoverage(fresh: fresh);
     if (estimate.targetAreaSqMeters <= 0) return 0;
-    if (_reachModeEnabled) {
-      final percent =
-          _reachCoveredAreaSqMeters() / estimate.targetAreaSqMeters * 100;
-      return percent.clamp(0.0, 100.0).toDouble();
-    }
     return estimate.coveragePercent;
   }
 
@@ -3143,7 +3136,19 @@ class _TrackingScreenState extends State<TrackingScreen>
 
     final points = <GeoPoint>[];
     final gaps = <int>{};
-    if (!_reachModeEnabled) {
+    // Reach mode (hose or spot sprayer): the fan reached from each spot,
+    // overlapping fans counted once.
+    final fans = <List<GeoPoint>>[];
+    if (_reachModeEnabled) {
+      for (final sample in _reachSamples) {
+        final fan = _buildReachFan(
+          sample.point,
+          sample.headingDegrees,
+          sample.reachFeet,
+        );
+        fans.add(ring(fan.raw));
+      }
+    } else {
       for (var i = 0; i < _paths.length; i++) {
         final p = _paths[i];
         points.add(GeoPoint(p.latitude, p.longitude));
@@ -3155,6 +3160,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       points: points,
       gapStarts: gaps,
       swathWidthMeters: _swathWidthFeet * 0.3048,
+      sprayedRings: fans,
       targetRings: targets,
       excludedRings: _exclusionRings.map(ring).toList(),
     );
@@ -3162,30 +3168,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     _coverageVersion = _pathVersion;
     _coverageComputedAt = now;
     return _cachedCoverage;
-  }
-
-  double _polygonAreaSqMeters(List<LatLng> polygon) {
-    if (polygon.length < 3) return 0;
-
-    final refLat =
-        polygon.map((p) => p.latitude).reduce((a, b) => a + b) / polygon.length;
-    final metersPerDegLat = 111320.0;
-    final metersPerDegLng = 111320.0 * math.cos(refLat * math.pi / 180);
-
-    final points = List<LatLng>.from(polygon);
-    if (!_samePoint(points.first, points.last)) {
-      points.add(points.first);
-    }
-
-    var area = 0.0;
-    for (var i = 0; i < points.length - 1; i++) {
-      final x1 = points[i].longitude * metersPerDegLng;
-      final y1 = points[i].latitude * metersPerDegLat;
-      final x2 = points[i + 1].longitude * metersPerDegLng;
-      final y2 = points[i + 1].latitude * metersPerDegLat;
-      area += (x1 * y2) - (x2 * y1);
-    }
-    return area.abs() / 2;
   }
 
   LatLng _initialCenter() {
