@@ -161,7 +161,12 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
 
       List<UserProfile> workers = [];
       if ((profile?.role ?? '').toLowerCase() == 'corporate_admin') {
-        workers = await supabase.fetchAssignableWorkers();
+        // Only needed to assign workers; a failure keeps the last list.
+        try {
+          workers = await supabase.fetchAssignableWorkers();
+        } catch (_) {
+          workers = _availableWorkers;
+        }
       }
 
       if (!mounted) return;
@@ -1061,14 +1066,17 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
 
   Future<void> _confirmDeleteProperty() async {
     if (!_canEdit || _isDeleting) return;
+    // Deleting a property deletes its jobs on the server too (cascade), so
+    // say so plainly and nudge toward saving proof PDFs first.
+    final hasCompletedJobs = _sessions.any((s) => s.endTime != null);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Delete property?'),
+        title: const Text('Delete this property?'),
         content: Text(
-          'Permanently delete "${_property.name}"? '
-          'Past tracking sessions stay in your history but will no longer be '
-          'linked to a property. This cannot be undone.',
+          '${hasCompletedJobs ? 'Save any proof PDFs you need first.\n\n' : ''}'
+          'This also deletes every job and proof of coverage recorded on '
+          '"${_property.name}", for you and your crew. This can\'t be undone.',
         ),
         actions: [
           TextButton(
@@ -1077,8 +1085,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Delete'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            child: const Text('Delete property and jobs'),
           ),
         ],
       ),

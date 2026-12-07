@@ -359,7 +359,7 @@ class SupabaseService {
       }
     } catch (e) {
       _logger.e('Fetch properties error: $e');
-      return [];
+      rethrow;
     }
   }
 
@@ -946,7 +946,7 @@ class SupabaseService {
           .toList();
     } catch (e) {
       _logger.e('Fetch user sessions analytics error: $e');
-      return [];
+      rethrow;
     }
   }
 
@@ -984,7 +984,7 @@ class SupabaseService {
       return teamSessions;
     } catch (e) {
       _logger.e('Fetch team sessions analytics error: $e');
-      return {};
+      rethrow;
     }
   }
 
@@ -1016,7 +1016,7 @@ class SupabaseService {
           .toList();
     } catch (e) {
       _logger.e('Fetch team workers error: $e');
-      return [];
+      rethrow;
     }
   }
 

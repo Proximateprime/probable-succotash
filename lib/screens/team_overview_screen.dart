@@ -75,8 +75,10 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
 
     try {
       final profile = await supabase.fetchCurrentUserProfile();
-      final role = (profile?.role ?? '').toLowerCase();
-      final tier = UserProfile.normalizeTierValue(profile?.tier ?? '');
+      // A null profile here means it couldn't be loaded, not "not an admin".
+      if (profile == null) throw Exception('Profile could not be loaded');
+      final role = profile.role.toLowerCase();
+      final tier = UserProfile.normalizeTierValue(profile.tier);
       final isCorporateAdmin = role == 'corporate_admin' ||
           (tier == 'corporate' && role != 'worker');
 

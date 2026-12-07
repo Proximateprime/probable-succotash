@@ -32,6 +32,9 @@ class OfflineSessionService {
   static const String _legacyPendingSessionsKey =
       'pending_tracking_sessions_v1';
   static const String _boxName = 'offline_tracking_sessions_v2';
+  // Ids of jobs abandoned while the server couldn't be reached. Their local
+  // copy is hidden and kept until the server row is cleared.
+  static const String _abandonPendingKey = 'abandon_pending_session_ids_v1';
   static const int _maxRetries = 3;
 
   final Logger _logger = Logger();
@@ -66,14 +69,21 @@ class OfflineSessionService {
     await initialize();
   }
 
-  Future<List<Map<String, dynamic>>> getPendingSessions() async {
+  /// Unsynced local jobs, newest first. With [userId], only that user's
+  /// jobs (a shared phone can hold drafts from several accounts). Jobs
+  /// abandoned while offline are never returned.
+  Future<List<Map<String, dynamic>>> getPendingSessions(
+      {String? userId}) async {
     await _ensureInitialized();
 
     try {
+      final abandoned = await getAbandonPendingIds();
       final entries = _allEntries();
       final unsynced = entries
           .where((entry) => _statusOf(entry) != 'synced')
+          .where((entry) => !abandoned.contains(_idOf(entry)))
           .map(_payloadOf)
+          .where((payload) => userId == null || belongsToUser(payload, userId))
           .toList();
 
       unsynced.sort((a, b) {
@@ -91,28 +101,44 @@ class OfflineSessionService {
     }
   }
 
-  Future<int> getPendingCount() async {
+  /// With [userId], only that user's jobs are counted.
+  Future<int> getPendingCount({String? userId}) async {
     await _ensureInitialized();
+    final abandoned = await getAbandonPendingIds();
     // Unfinished drafts (a job still being tracked, or one left after a
     // crash) are kept for recovery but never synced, so they don't count.
     return _allEntries().where((entry) {
       if (_statusOf(entry) != 'queued') return false;
-      final isCompleted = _payloadOf(entry)['is_completed'];
+      if (abandoned.contains(_idOf(entry))) return false;
+      final payload = _payloadOf(entry);
+      if (userId != null && !belongsToUser(payload, userId)) return false;
+      final isCompleted = payload['is_completed'];
       return !(isCompleted is bool && !isCompleted);
     }).length;
   }
 
-  Future<int> getFailedCount() async {
+  /// With [userId], only that user's jobs are counted.
+  Future<int> getFailedCount({String? userId}) async {
     await _ensureInitialized();
-    return _allEntries().where((entry) => _statusOf(entry) == 'failed').length;
+    final abandoned = await getAbandonPendingIds();
+    return _allEntries()
+        .where((entry) =>
+            _statusOf(entry) == 'failed' &&
+            !abandoned.contains(_idOf(entry)) &&
+            (userId == null || belongsToUser(_payloadOf(entry), userId)))
+        .length;
   }
 
-  /// Re-queue all failed sessions so they are retried on the next sync.
-  Future<int> retryFailedSessions() async {
+  /// Re-queue failed sessions (only [userId]'s when given) so they are
+  /// retried on the next sync.
+  Future<int> retryFailedSessions({String? userId}) async {
     return _withWriteLock(() async {
       await _ensureInitialized();
-      final failed =
-          _allEntries().where((entry) => _statusOf(entry) == 'failed').toList();
+      final failed = _allEntries()
+          .where((entry) =>
+              _statusOf(entry) == 'failed' &&
+              (userId == null || belongsToUser(_payloadOf(entry), userId)))
+          .toList();
 
       for (final record in failed) {
         final sessionId = _idOf(record);
@@ -172,6 +198,129 @@ class OfflineSessionService {
     });
   }
 
+  /// True when a local job was saved by [userId].
+  @visibleForTesting
+  static bool belongsToUser(Map<String, dynamic> payload, String? userId) {
+    if (userId == null || userId.isEmpty) return false;
+    return payload['user_id']?.toString() == userId;
+  }
+
+  /// Removes an abandoned job from the server: deletes the row, or if that
+  /// isn't allowed, closes it out so it doesn't stay in progress. Returns
+  /// false only when the server couldn't be reached (both calls failed).
+  @visibleForTesting
+  static Future<bool> clearAbandonedJob({
+    required Future<List<dynamic>> Function() delete,
+    required Future<void> Function() closeOut,
+  }) async {
+    try {
+      final rows = await delete();
+      if (rows.isNotEmpty) return true;
+    } catch (_) {
+      // Fall through to the close out below.
+    }
+    try {
+      await closeOut();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _clearAbandonedJobOnServer(
+    SupabaseService supabase,
+    String sessionId,
+  ) {
+    return clearAbandonedJob(
+      delete: () async => await supabase.client
+          .from(DbNames.trackingSessions)
+          .delete()
+          .eq('id', sessionId)
+          .select('id'),
+      closeOut: () async {
+        await supabase.client.from(DbNames.trackingSessions).update({
+          'end_time': DateTime.now().toUtc().toIso8601String(),
+          'partial_completion_reason': 'abandoned',
+        }).eq('id', sessionId);
+      },
+    );
+  }
+
+  /// Abandons a job. The local copy is removed only once the server row is
+  /// cleared. Returns false when the server couldn't be reached: the job is
+  /// then hidden on this phone and cleared by a later sync.
+  Future<bool> abandonSession(SupabaseService supabase, String sessionId) async {
+    await _ensureInitialized();
+    // Mark first so a crash before the server answers still hides the job.
+    await _withWriteLock(() => _setAbandonPending(sessionId, pending: true));
+    final cleared = await _clearAbandonedJobOnServer(supabase, sessionId);
+    if (!cleared) return false;
+    await _withWriteLock(() async {
+      await _box!.delete(sessionId);
+      await _setAbandonPending(sessionId, pending: false);
+    });
+    return true;
+  }
+
+  Future<Set<String>> getAbandonPendingIds() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return (prefs.getStringList(_abandonPendingKey) ?? const <String>[])
+          .toSet();
+    } catch (e) {
+      _logger.w('Read abandoned jobs error: $e');
+      return <String>{};
+    }
+  }
+
+  /// Jobs abandoned offline that still need clearing from the server. With
+  /// [userId], only that user's (a job with no local copy left counts).
+  Future<int> getAbandonPendingCount({String? userId}) async {
+    await _ensureInitialized();
+    final ids = await getAbandonPendingIds();
+    return ids.where((id) => _abandonedJobIsFor(id, userId)).length;
+  }
+
+  bool _abandonedJobIsFor(String sessionId, String? userId) {
+    if (userId == null) return true;
+    final record = _box?.get(sessionId);
+    if (record is! Map) return true;
+    return belongsToUser(
+        _payloadOf(Map<String, dynamic>.from(record)), userId);
+  }
+
+  Future<void> _setAbandonPending(String sessionId,
+      {required bool pending}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final ids = (prefs.getStringList(_abandonPendingKey) ?? const <String>[])
+        .toSet();
+    if (pending) {
+      ids.add(sessionId);
+    } else {
+      ids.remove(sessionId);
+    }
+    await prefs.setStringList(_abandonPendingKey, ids.toList());
+  }
+
+  /// Clears jobs that were abandoned while offline. Runs inside the write
+  /// lock. Only the signed in user's jobs are tried, since another account
+  /// can't clear them and would wrongly drop the marker.
+  Future<void> _retryAbandonedJobs(SupabaseService supabase) async {
+    final ids = await getAbandonPendingIds();
+    final userId = supabase.currentUserId;
+    if (ids.isEmpty || userId == null) return;
+    for (final sessionId in ids) {
+      if (!_abandonedJobIsFor(sessionId, userId)) continue;
+      try {
+        if (!await _clearAbandonedJobOnServer(supabase, sessionId)) continue;
+        await _box!.delete(sessionId);
+        await _setAbandonPending(sessionId, pending: false);
+      } catch (e) {
+        _logger.w('Clearing abandoned job $sessionId failed: $e');
+      }
+    }
+  }
+
   Future<OfflineSyncReport> syncPendingSessionsWithReport(
     SupabaseService supabase, {
     bool includeFailed = false,
@@ -179,12 +328,16 @@ class OfflineSessionService {
   }) async {
     return _withWriteLock(() async {
       await _ensureInitialized();
+      await _retryAbandonedJobs(supabase);
+      final abandoned = await getAbandonPendingIds();
       final records = _allEntries();
 
       final syncable = records.where((entry) {
         final status = _statusOf(entry);
         if (status == 'synced') return false;
         if (!includeFailed && status == 'failed') return false;
+        // An abandoned job is never sent to the server as a job.
+        if (abandoned.contains(_idOf(entry))) return false;
 
         // Never auto-sync in-progress (draft) sessions.  An entry with
         // is_completed=false means tracking is still ongoing — pushing it to
