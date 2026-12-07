@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/supabase_service.dart';
-import '../utils/app_theme.dart';
 import '../utils/auth_error_text.dart';
 import '../widgets/app_ui.dart';
 
@@ -43,7 +42,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _handleSignIn() async {
     if (_emailController.text.isEmpty || _passwordController.text.isEmpty) {
       setState(() {
-        _statusMessage = 'Please fill all fields';
+        _statusMessage = 'Please enter your email and password.';
         _statusIsError = true;
       });
       return;
@@ -68,7 +67,9 @@ class _LoginScreenState extends State<LoginScreen> {
       }
 
       if (mounted) {
-        Navigator.of(context).pushReplacementNamed('/home_dashboard');
+        // Clear landing/login from the stack so Back can't return to them.
+        Navigator.of(context)
+            .pushNamedAndRemoveUntil('/home', (route) => false);
       }
     } catch (e) {
       if (!mounted) return;
@@ -99,6 +100,7 @@ class _LoginScreenState extends State<LoginScreen> {
     try {
       final supabase = context.read<SupabaseService>();
       await supabase.resetPassword(email: _emailController.text.trim());
+      if (!mounted) return;
       setState(() {
         _statusMessage = 'Check your inbox for a password reset link.';
         _statusIsError = false;
@@ -153,7 +155,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _handleSignUp() async {
     if (_emailController.text.isEmpty || _passwordController.text.isEmpty) {
       setState(() {
-        _statusMessage = 'Please fill all fields';
+        _statusMessage = 'Please enter your email and password.';
         _statusIsError = true;
       });
       return;
@@ -188,7 +190,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (response.session != null || supabase.currentUserId != null) {
         if (!mounted) return;
-        Navigator.of(context).pushReplacementNamed('/home_dashboard');
+        Navigator.of(context)
+            .pushNamedAndRemoveUntil('/home', (route) => false);
         return;
       }
 
@@ -224,23 +227,29 @@ class _LoginScreenState extends State<LoginScreen> {
           child: Column(
             children: [
               const SizedBox(height: 32),
-              const Icon(
+              Icon(
                 Icons.location_on_outlined,
                 size: 64,
-                color: AppTheme.primaryColor,
+                color: Theme.of(context).colorScheme.primary,
               ),
               const SizedBox(height: 16),
-              const Text(
-                'SprayMap Pro',
+              Text(
+                'CoverTrack',
                 style: TextStyle(
                   fontSize: 32,
                   fontWeight: FontWeight.bold,
-                  color: AppTheme.primaryColor,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
               ),
-              const Text(
+              Text(
                 'Precision Coverage Tracking',
-                style: TextStyle(fontSize: 16, color: Colors.grey),
+                style: TextStyle(
+                  fontSize: 16,
+                  color: Theme.of(context)
+                      .colorScheme
+                      .onSurface
+                      .withValues(alpha: 0.65),
+                ),
               ),
               const SizedBox(height: 48),
               AppCard(
@@ -306,7 +315,10 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Text(
                     _statusMessage!,
                     style: TextStyle(
-                      color: _statusIsError ? Colors.red : Colors.green,
+                      color: _statusIsError
+                          ? Theme.of(context).colorScheme.error
+                          : Theme.of(context).colorScheme.primary,
+                      fontWeight: FontWeight.w600,
                     ),
                     textAlign: TextAlign.center,
                   ),
@@ -320,8 +332,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 label: _isSignUp ? 'Sign Up' : 'Sign In',
               ),
               const SizedBox(height: 24),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              // Wrap so large system text moves the button to its own line.
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(_isSignUp
                       ? 'Already have an account? '

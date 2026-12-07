@@ -34,54 +34,54 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       icon: Icons.spa_outlined,
       gradientStart: Color(0xFF2E7D32),
       gradientEnd: Color(0xFF1565C0),
-      title: 'Welcome to SprayMap Pro',
+      title: 'Welcome to CoverTrack',
       subtitle: 'Precision tracking to never miss a spot.',
       description: 'Track every pass with confidence and keep proof for every job.',
     ),
     _Slide(
       icon: Icons.add_business_outlined,
-      gradientStart: Color(0xFFE8F5E9),
-      gradientEnd: Color(0xFFE3F2FD),
+      gradientStart: Color(0xFF2E7D32),
+      gradientEnd: Color(0xFF00897B),
       title: 'Create a Property',
-      subtitle: 'Tap + or open the Properties list.',
+      subtitle: 'Open the Properties tab and tap Add.',
       description: 'Add customer locations so each job stays organized and easy to revisit.',
     ),
     _Slide(
       icon: Icons.route_outlined,
-      gradientStart: Color(0xFFE3F2FD),
-      gradientEnd: Color(0xFFE8F5E9),
+      gradientStart: Color(0xFF1565C0),
+      gradientEnd: Color(0xFF2E7D32),
       title: 'Set Boundaries',
       subtitle: 'Quick Setup - Walk Perimeter, or import a Drone Map.',
       description: 'Walking perimeter is fastest onsite. Import is ideal when you already mapped the yard.',
     ),
     _Slide(
       icon: Icons.block_outlined,
-      gradientStart: Color(0xFFF1F8E9),
-      gradientEnd: Color(0xFFE3F2FD),
+      gradientStart: Color(0xFFC62828),
+      gradientEnd: Color(0xFFEF6C00),
       title: 'Add Exclusions',
       subtitle: 'Walk or draw no-spray zones.',
       description: 'Use colors, notes, and zone types so everyone understands what to avoid.',
     ),
     _Slide(
       icon: Icons.play_circle_outline,
-      gradientStart: Color(0xFFE8F5E9),
-      gradientEnd: Color(0xFFE3F2FD),
+      gradientStart: Color(0xFF2E7D32),
+      gradientEnd: Color(0xFF558B2F),
       title: 'Start Tracking',
       subtitle: 'Tap Start, then walk the yard to see live coverage fill.',
       description: 'Coverage fills green in normal tracking and yellow in preemergent workflows.',
     ),
     _Slide(
       icon: Icons.tune_outlined,
-      gradientStart: Color(0xFFE3F2FD),
-      gradientEnd: Color(0xFFE8F5E9),
+      gradientStart: Color(0xFF6A1B9A),
+      gradientEnd: Color(0xFF1565C0),
       title: 'Use Special Modes',
       subtitle: 'Reach Mode for edges, Spot Treatment for ant hills.',
       description: 'Enable Spot Treatment and tap Mark Spot for targeted applications.',
     ),
     _Slide(
       icon: Icons.picture_as_pdf_outlined,
-      gradientStart: Color(0xFFE8F5E9),
-      gradientEnd: Color(0xFFE3F2FD),
+      gradientStart: Color(0xFF00695C),
+      gradientEnd: Color(0xFF1565C0),
       title: 'Finish Job',
       subtitle: 'Tap Stop or Mark Done to finalize the session.',
       description: 'Generate a signed PDF proof with route and coverage for your records.',
@@ -91,7 +91,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       gradientStart: Color(0xFF2E7D32),
       gradientEnd: Color(0xFF1976D2),
       title: 'Ready to Spray',
-      subtitle: 'Questions later? Open Settings -> Help.',
+      subtitle: 'Questions later? Open Settings, then Help & Tutorial.',
       description: 'You can re-open this tutorial anytime from Settings or the dashboard help icon.',
     ),
   ];
@@ -107,81 +107,97 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final isLast = _currentIndex == _slides.length - 1;
     final scheme = Theme.of(context).colorScheme;
 
-    return Scaffold(
-      backgroundColor: scheme.surface,
-      body: Stack(
-        children: [
-          PageView.builder(
-            controller: _pageController,
-            itemCount: _slides.length,
-            physics: const BouncingScrollPhysics(),
-            onPageChanged: (index) => setState(() => _currentIndex = index),
-            itemBuilder: (context, index) => _SlideWidget(slide: _slides[index]),
-          ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  children: [
-                    if (!widget.isFirstLogin)
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () => Navigator.of(context).pop(),
-                        tooltip: 'Close tutorial',
-                      )
-                    else
-                      const SizedBox(width: 48),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: _isSaving ? null : _onSkip,
-                      child: Text(
-                        'Skip',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: scheme.primary,
+    // System back (Android button or gesture) counts as finishing the
+    // tutorial, so it does not pop up again on the next launch.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        if (widget.isFirstLogin) {
+          _markComplete();
+        } else {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: scheme.surface,
+        body: Stack(
+          children: [
+            PageView.builder(
+              controller: _pageController,
+              itemCount: _slides.length,
+              physics: const BouncingScrollPhysics(),
+              onPageChanged: (index) => setState(() => _currentIndex = index),
+              itemBuilder: (context, index) => _SlideWidget(slide: _slides[index]),
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      if (!widget.isFirstLogin)
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => Navigator.of(context).pop(),
+                          tooltip: 'Close tutorial',
+                        )
+                      else
+                        const SizedBox(width: 48),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: _isSaving ? null : _onSkip,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(64, 48),
+                        ),
+                        child: Text(
+                          'Skip',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: 112,
-            left: 0,
-            right: 0,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(
-                _slides.length,
-                (index) => AnimatedContainer(
-                  duration: const Duration(milliseconds: 260),
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  height: 8,
-                  width: _currentIndex == index ? 24 : 8,
-                  decoration: BoxDecoration(
-                    color: _currentIndex == index
-                        ? scheme.primary
-                        : scheme.outline.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(4),
+                    ],
                   ),
                 ),
               ),
             ),
-          ),
-          Positioned(
-            bottom: 24,
-            left: 20,
-            right: 20,
-            child: _buildButtons(isLast),
-          ),
-        ],
+            Positioned(
+              bottom: 112,
+              left: 0,
+              right: 0,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(
+                  _slides.length,
+                  (index) => AnimatedContainer(
+                    duration: const Duration(milliseconds: 260),
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    height: 8,
+                    width: _currentIndex == index ? 24 : 8,
+                    decoration: BoxDecoration(
+                      color: _currentIndex == index
+                          ? scheme.primary
+                          : scheme.outline.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              bottom: 24,
+              left: 20,
+              right: 20,
+              child: _buildButtons(isLast),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -286,6 +302,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _markComplete() async {
+    if (_isSaving) return;
     setState(() => _isSaving = true);
     final supabase = context.read<SupabaseService>();
     final localStorage = context.read<LocalStorageService>();
@@ -397,7 +414,7 @@ class _SlideWidget extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w700,
-                  color: const Color(0xFF1565C0),
+                  color: theme.colorScheme.primary,
                 ),
               ),
               const SizedBox(height: 14),

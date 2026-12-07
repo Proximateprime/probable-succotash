@@ -2,12 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../widgets/landing_widgets.dart';
 import '../utils/app_theme.dart';
 import 'about_page.dart';
-import 'home_dashboard.dart';
+import 'bug_report_screen.dart';
 import 'login_screen.dart';
 import 'plan_selection_screen.dart';
 
@@ -17,9 +16,15 @@ class LandingPage extends StatelessWidget {
   bool get _isAuthenticated =>
       Supabase.instance.client.auth.currentSession != null;
 
-  Future<void> _openContact() async {
-    final uri = Uri.parse('mailto:support@spraymappro.com');
-    await launchUrl(uri);
+  void _openContact(BuildContext context) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const BugReportScreen()),
+    );
+  }
+
+  void _openDashboard(BuildContext context) {
+    Navigator.of(context).pushNamedAndRemoveUntil('/home', (route) => false);
   }
 
   @override
@@ -100,7 +105,7 @@ class LandingPage extends StatelessWidget {
     return Row(
       children: [
         Text(
-          'SprayMap Pro',
+          'CoverTrack',
           style: GoogleFonts.roboto(
             fontSize: 20,
             fontWeight: FontWeight.w800,
@@ -181,7 +186,7 @@ class LandingPage extends StatelessWidget {
               .slideY(begin: 0.14, end: 0, delay: 80.ms, duration: 420.ms),
           const SizedBox(height: 12),
           Text(
-            'Live coverage tracking + professional proof — save 10–30% on chemicals, eliminate wasteful overlaps, and give clients undeniable proof.',
+            'Live coverage tracking and professional proof. Save 10–30% on chemicals, eliminate wasteful overlaps, and give clients undeniable proof.',
             style: GoogleFonts.roboto(
               fontSize: 16,
               height: 1.45,
@@ -236,7 +241,7 @@ class LandingPage extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'See exactly where you sprayed — in real time',
+                        'See exactly where you sprayed, in real time',
                         style: GoogleFonts.roboto(
                           color: Colors.white70,
                           fontSize: 12,
@@ -253,51 +258,61 @@ class LandingPage extends StatelessWidget {
               delay: 220.ms,
               duration: 460.ms),
           const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                child: LandingCtaButton(
-                  label: 'Sign In',
-                  icon: Icons.login,
-                  filled: false,
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const LoginScreen(),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: LandingCtaButton(
-                  label: _isAuthenticated ? 'Open Dashboard' : 'Join Beta Free',
-                  icon: _isAuthenticated
-                      ? Icons.dashboard_outlined
-                      : Icons.arrow_forward,
-                  filled: true,
-                  onPressed: () {
-                    if (_isAuthenticated) {
-                      Navigator.pushReplacement(
-                        context,
-                        MaterialPageRoute(
-                            builder: (_) => const HomeDashboard()),
-                      );
-                      return;
-                    }
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            const LoginScreen(startInSignUpMode: true),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final signInButton = LandingCtaButton(
+                label: 'Sign In',
+                icon: Icons.login,
+                filled: false,
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const LoginScreen(),
+                    ),
+                  );
+                },
+              );
+              final primaryButton = LandingCtaButton(
+                label: _isAuthenticated ? 'Open Dashboard' : 'Join Beta Free',
+                icon: _isAuthenticated
+                    ? Icons.dashboard_outlined
+                    : Icons.arrow_forward,
+                filled: true,
+                onPressed: () {
+                  if (_isAuthenticated) {
+                    _openDashboard(context);
+                    return;
+                  }
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          const LoginScreen(startInSignUpMode: true),
+                    ),
+                  );
+                },
+              );
+
+              // Stack on narrow phones so neither label gets cut off.
+              if (constraints.maxWidth < 400) {
+                return Column(
+                  children: [
+                    primaryButton,
+                    const SizedBox(height: 12),
+                    signInButton,
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: signInButton),
+                  const SizedBox(width: 12),
+                  Expanded(child: primaryButton),
+                ],
+              );
+            },
           ).animate().fadeIn(delay: 340.ms, duration: 420.ms),
         ],
       ),
@@ -347,7 +362,7 @@ class LandingPage extends StatelessWidget {
         title:
             'Misses, overlaps, callbacks, and weak proof all cut into margin.',
         subtitle:
-            'SprayMap Pro is built for crews that need tighter execution and cleaner proof without enterprise hardware.',
+            'CoverTrack is built for crews that need tighter execution and cleaner proof without enterprise hardware.',
       ),
       cards: cards,
     );
@@ -464,7 +479,7 @@ class LandingPage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Plans from \$59 lifetime — join beta for 90 days free',
+            'Plans from \$59 lifetime. Join the beta for 90 days free.',
             style: GoogleFonts.roboto(
               fontWeight: FontWeight.w800,
               fontSize: 20,
@@ -520,7 +535,7 @@ class LandingPage extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            'Join Beta — 90 Days Free',
+            'Join the Beta: 90 Days Free',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
               fontSize: 28,
@@ -546,10 +561,7 @@ class LandingPage extends StatelessWidget {
             filled: true,
             onPressed: () {
               if (_isAuthenticated) {
-                Navigator.pushReplacement(
-                  context,
-                  MaterialPageRoute(builder: (_) => const HomeDashboard()),
-                );
+                _openDashboard(context);
                 return;
               }
               Navigator.push(
@@ -594,7 +606,7 @@ class LandingPage extends StatelessWidget {
             ),
             LandingFooterLink(
               label: 'Contact',
-              onPressed: _openContact,
+              onPressed: () => _openContact(context),
             ),
           ],
         ),

@@ -37,16 +37,34 @@ void main() async {
   final themeController = ThemeController(LocalStorageService());
   await themeController.initialize();
 
-  runApp(CoverTrackApp(themeController: themeController));
+  // A saved sign-in skips the landing page and opens the dashboard.
+  final hasSession = Supabase.instance.client.auth.currentSession != null;
+
+  runApp(CoverTrackApp(
+    themeController: themeController,
+    startSignedIn: hasSession,
+  ));
 }
 
 class CoverTrackApp extends StatelessWidget {
   const CoverTrackApp({
     Key? key,
     required this.themeController,
+    this.startSignedIn = false,
   }) : super(key: key);
 
   final ThemeController themeController;
+  final bool startSignedIn;
+
+  static final Map<String, WidgetBuilder> _routes = {
+    '/': (context) => const LandingPage(),
+    '/about': (context) => const AboutPage(),
+    '/analytics': (context) => const AnalyticsScreen(),
+    '/login': (context) => const LoginScreen(),
+    '/signup': (context) => const LoginScreen(startInSignUpMode: true),
+    '/home': (context) => const HomeDashboard(),
+    '/home_dashboard': (context) => const HomeDashboard(),
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -60,20 +78,23 @@ class CoverTrackApp extends StatelessWidget {
       ],
       child: Consumer<ThemeController>(
         builder: (context, controller, child) => MaterialApp(
-          title: 'SprayMap Pro',
+          title: 'CoverTrack',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme(),
           darkTheme: AppTheme.darkTheme(),
           themeMode: controller.themeMode,
-          initialRoute: '/',
-          routes: {
-            '/': (context) => const LandingPage(),
-            '/about': (context) => const AboutPage(),
-            '/analytics': (context) => const AnalyticsScreen(),
-            '/login': (context) => const LoginScreen(),
-            '/signup': (context) => const LoginScreen(startInSignUpMode: true),
-            '/home': (context) => const HomeDashboard(),
-            '/home_dashboard': (context) => const HomeDashboard(),
+          initialRoute: startSignedIn ? '/home' : '/',
+          routes: _routes,
+          // Open only the start screen. The default would also push '/'
+          // under '/home', so Back on the dashboard would show the landing page.
+          onGenerateInitialRoutes: (initialRoute) {
+            final builder = _routes[initialRoute] ?? _routes['/']!;
+            return [
+              MaterialPageRoute<void>(
+                settings: RouteSettings(name: initialRoute),
+                builder: builder,
+              ),
+            ];
           },
         ),
       ),

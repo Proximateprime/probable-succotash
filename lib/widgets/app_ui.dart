@@ -63,6 +63,10 @@ class AppPrimaryButton extends StatelessWidget {
   final bool isHighContrast;
   final bool isLoading;
 
+  /// Fill the available width. Set to false inside a Row (or any parent
+  /// with unbounded width), where a full-width button would crash layout.
+  final bool expand;
+
   const AppPrimaryButton({
     Key? key,
     required this.label,
@@ -71,6 +75,7 @@ class AppPrimaryButton extends StatelessWidget {
     this.isDense = false,
     this.isHighContrast = false,
     this.isLoading = false,
+    this.expand = true,
   }) : super(key: key);
 
   @override
@@ -85,7 +90,7 @@ class AppPrimaryButton extends StatelessWidget {
         : theme.colorScheme.onPrimary;
 
     final style = ElevatedButton.styleFrom(
-      minimumSize: Size.fromHeight(height),
+      minimumSize: expand ? Size.fromHeight(height) : Size(0, height),
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
@@ -108,25 +113,21 @@ class AppPrimaryButton extends StatelessWidget {
           )
         : Text(label);
 
-    if (icon != null) {
-      return SizedBox(
-        width: double.infinity,
-        child: ElevatedButton.icon(
-          onPressed: isLoading ? null : onPressed,
-          icon: Icon(icon, size: isDense ? 22 : 26),
-          label: child,
-          style: style,
-        ),
-      );
-    }
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: isLoading ? null : onPressed,
-        style: style,
-        child: child,
-      ),
-    );
+    final Widget button = icon != null
+        ? ElevatedButton.icon(
+            onPressed: isLoading ? null : onPressed,
+            icon: Icon(icon, size: isDense ? 22 : 26),
+            label: child,
+            style: style,
+          )
+        : ElevatedButton(
+            onPressed: isLoading ? null : onPressed,
+            style: style,
+            child: child,
+          );
+
+    if (!expand) return button;
+    return SizedBox(width: double.infinity, child: button);
   }
 }
 

@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <application
-        android:label="SprayMap Pro"
+        android:label="CoverTrack"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

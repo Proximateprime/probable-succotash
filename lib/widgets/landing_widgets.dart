@@ -202,18 +202,20 @@ class _LandingCtaButtonState extends State<LandingCtaButton> {
     final background = widget.filled ? colorScheme.primary : Colors.transparent;
     final foreground = widget.filled ? Colors.white : colorScheme.onSurface;
 
+    // Labels may wrap to a second line rather than being cut off.
     final child = widget.icon == null
-        ? Text(widget.label)
+        ? Text(widget.label, textAlign: TextAlign.center, maxLines: 2)
         : Row(
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(widget.icon, size: 18),
+              Icon(widget.icon, size: 20),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
                   widget.label,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
                 ),
               ),
             ],
@@ -234,6 +236,8 @@ class _LandingCtaButtonState extends State<LandingCtaButton> {
                     backgroundColor: background,
                     foregroundColor: foreground,
                     minimumSize: const Size.fromHeight(56),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
                     elevation: _hovered ? 3 : 1,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
@@ -247,6 +251,8 @@ class _LandingCtaButtonState extends State<LandingCtaButton> {
                     foregroundColor: foreground,
                     side: BorderSide(color: colorScheme.outline),
                     minimumSize: const Size.fromHeight(56),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
                     ),
