@@ -1,5 +1,6 @@
 import 'package:covertrack/services/offline_session_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 void main() {
   group('offline sync payload', () {
@@ -58,6 +59,44 @@ void main() {
       expect(payload['checklist_data'], {
         'job_summary_notes': 'Gate locked, sprayed back lot',
       });
+    });
+  });
+
+  group('access denied sync errors', () {
+    test('row level security refusals are access denied', () {
+      expect(
+        OfflineSessionService.isAccessDeniedError(const PostgrestException(
+          message:
+              'new row violates row-level security policy for table "ct_tracking_sessions"',
+          code: '42501',
+        )),
+        isTrue,
+      );
+      expect(
+        OfflineSessionService.isAccessDeniedError(
+            const PostgrestException(message: 'denied', code: '42501')),
+        isTrue,
+      );
+      expect(
+        OfflineSessionService.isAccessDeniedError(
+            Exception('permission denied for table ct_tracking_sessions')),
+        isTrue,
+      );
+    });
+
+    test('network and schema errors are not access denied', () {
+      expect(
+        OfflineSessionService.isAccessDeniedError(
+            Exception('SocketException: Failed host lookup')),
+        isFalse,
+      );
+      expect(
+        OfflineSessionService.isAccessDeniedError(const PostgrestException(
+          message: 'column "active_seconds" does not exist',
+          code: '42703',
+        )),
+        isFalse,
+      );
     });
   });
 }

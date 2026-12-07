@@ -84,7 +84,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       gradientEnd: Color(0xFF1565C0),
       title: 'Finish Job',
       subtitle: 'Tap Stop when you\'re done to save the job.',
-      description: 'Generate a signed PDF proof with route and coverage for your records.',
+      description: 'Generate a PDF proof of coverage to share with your client.',
     ),
     _Slide(
       icon: Icons.help_outline,

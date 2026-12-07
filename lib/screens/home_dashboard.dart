@@ -24,6 +24,7 @@ import '../services/weather_service.dart';
 import '../utils/local_storage_service.dart';
 import '../utils/map_tile_defaults.dart';
 import '../utils/session_stats.dart';
+import '../utils/sync_failure_text.dart';
 import '../utils/theme_controller.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/dashboard_widgets.dart';
@@ -81,6 +82,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
   int _failedSessionCount = 0;
   // Jobs abandoned offline that still need clearing from the server.
   int _abandonPendingCount = 0;
+  int _noAccessFailedCount = 0;
   Timer? _pendingSyncTimer;
   bool _isOfflineMode = false;
   final Connectivity _connectivity = Connectivity();
@@ -374,11 +376,13 @@ class _HomeDashboardState extends State<HomeDashboard> {
     final pending = await offline.getPendingCount(userId: userId);
     final failed = await offline.getFailedCount(userId: userId);
     final abandoned = await offline.getAbandonPendingCount(userId: userId);
+    final noAccess = await offline.getNoAccessFailedCount(userId: userId);
     if (!mounted) return;
     setState(() {
       _pendingSessionCount = pending;
       _failedSessionCount = failed;
       _abandonPendingCount = abandoned;
+      _noAccessFailedCount = noAccess;
     });
   }
 
@@ -422,7 +426,11 @@ class _HomeDashboardState extends State<HomeDashboard> {
         await _loadData();
       }
 
-      if (!silent && mounted) {
+      final noAccessText = noAccessSyncText(_noAccessFailedCount);
+      if (!silent && mounted && report.syncedCount == 0 &&
+          noAccessText != null) {
+        _showSnackBar(AppSnackBar.warning(noAccessText));
+      } else if (!silent && mounted) {
         _showSnackBar(
           report.syncedCount > 0
               ? AppSnackBar.success(
@@ -4118,6 +4126,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       if (_failedSessionCount == 1) '1 job failed to sync',
       if (_failedSessionCount > 1) '$_failedSessionCount jobs failed to sync',
     ];
+    final noAccessText = noAccessSyncText(_noAccessFailedCount);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
@@ -4176,6 +4185,14 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       _isSyncingPendingSessions ? null : _retryFailedSessions,
                   style: TextButton.styleFrom(minimumSize: const Size(64, 48)),
                   child: const Text('Retry failed'),
+                ),
+              if (noAccessText != null)
+                SizedBox(
+                  width: double.infinity,
+                  child: Text(
+                    noAccessText,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
                 ),
             ],
           ),

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import 'supabase_service.dart';
 import '../constants/db_names.dart';
@@ -36,6 +37,10 @@ class OfflineSessionService {
   // copy is hidden and kept until the server row is cleared.
   static const String _abandonPendingKey = 'abandon_pending_session_ids_v1';
   static const int _maxRetries = 3;
+
+  /// failure_reason on a failed job whose property the user can no longer
+  /// reach (for example a worker who was unassigned before it synced).
+  static const String noAccessFailureReason = 'no_access';
 
   final Logger _logger = Logger();
   Future<void> _writeLock = Future.value();
@@ -129,6 +134,18 @@ class OfflineSessionService {
         .length;
   }
 
+  /// Failed jobs that were refused because the user no longer has access to
+  /// the property. Retrying only helps once someone reassigns it.
+  Future<int> getNoAccessFailedCount({String? userId}) async {
+    await _ensureInitialized();
+    return _allEntries()
+        .where((entry) =>
+            _statusOf(entry) == 'failed' &&
+            entry['failure_reason'] == noAccessFailureReason &&
+            (userId == null || belongsToUser(_payloadOf(entry), userId)))
+        .length;
+  }
+
   /// Re-queue failed sessions (only [userId]'s when given) so they are
   /// retried on the next sync.
   Future<int> retryFailedSessions({String? userId}) async {
@@ -147,6 +164,7 @@ class OfflineSessionService {
           ...record,
           'status': 'queued',
           'retry_count': 0,
+          'failure_reason': null,
           'updated_at': DateTime.now().toIso8601String(),
         });
       }
@@ -394,6 +412,24 @@ class OfflineSessionService {
           await _box!.delete(sessionId);
           synced++;
         } catch (e) {
+          if (isAccessDeniedError(e)) {
+            // The server refused this job for this user (row level security),
+            // usually because they were unassigned from the property. Retrying
+            // won't help until it is reassigned, so fail it now with a reason
+            // the dashboard can explain.
+            await _box!.put(sessionId, {
+              ...record,
+              'status': 'failed',
+              'retry_count': retryCount + 1,
+              'failure_reason': noAccessFailureReason,
+              'last_error': e.toString(),
+              'last_attempt_at': attemptAt,
+              'updated_at': DateTime.now().toIso8601String(),
+            });
+            _logger.w('Pending session $sessionId refused: no access. error=$e');
+            continue;
+          }
+
           final sourcePayload = _payloadOf(record);
           if (_isLikelySchemaMismatch(e)) {
             try {
@@ -420,6 +456,7 @@ class OfflineSessionService {
             ...record,
             'status': nextStatus,
             'retry_count': nextRetry,
+            'failure_reason': null,
             'last_error': e.toString(),
             'last_attempt_at': attemptAt,
             'updated_at': DateTime.now().toIso8601String(),
@@ -589,6 +626,16 @@ class OfflineSessionService {
     // stored, so a queued copy made before that must not clear them.
     'checklist_data',
   };
+
+  /// True when the server refused a write because of row level security or
+  /// a missing permission (Postgres code 42501), not because of the network.
+  static bool isAccessDeniedError(Object error) {
+    if (error is PostgrestException && error.code == '42501') return true;
+    final message = error.toString().toLowerCase();
+    return message.contains('row-level security') ||
+        message.contains('row level security') ||
+        message.contains('permission denied');
+  }
 
   bool _isLikelySchemaMismatch(Object error) {
     final message = error.toString().toLowerCase();
