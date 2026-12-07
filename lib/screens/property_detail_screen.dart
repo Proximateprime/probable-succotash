@@ -17,6 +17,7 @@ import '../utils/calendar_days.dart';
 import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
 import '../widgets/app_ui.dart';
+import '../widgets/orthomosaic_image.dart';
 import 'tracking_screen.dart';
 import 'webodm_screen.dart';
 import 'plan_selection_screen.dart';
@@ -2023,10 +2024,10 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       child: SizedBox(
         height: 200,
         width: double.infinity,
-        child: Image.network(
-          _property.orthomosaicUrl!,
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stackTrace) => Container(
+        child: OrthomosaicImage(
+          stored: _property.orthomosaicUrl!,
+          placeholder: Container(color: scheme.surfaceContainerHighest),
+          errorWidget: Container(
             color: scheme.surfaceContainerHighest,
             alignment: Alignment.center,
             padding: const EdgeInsets.all(16),

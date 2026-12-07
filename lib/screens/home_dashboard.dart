@@ -29,6 +29,7 @@ import '../utils/sync_failure_text.dart';
 import '../utils/theme_controller.dart';
 import '../widgets/app_ui.dart';
 import '../widgets/dashboard_widgets.dart';
+import '../widgets/orthomosaic_image.dart';
 import 'onboarding_screen.dart';
 import 'plan_selection_screen.dart';
 import 'property_detail_screen.dart';
@@ -2543,11 +2544,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                       height: 210,
                       width: double.infinity,
                       child: property.hasOrthomosaic()
-                          ? Image.network(
-                              property.orthomosaicUrl!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) =>
-                                  _propertyThumbnail(property),
+                          ? OrthomosaicImage(
+                              stored: property.orthomosaicUrl!,
+                              placeholder: _propertyThumbnail(property),
                             )
                           : _propertyThumbnail(property),
                     ),
@@ -2880,11 +2879,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                     minScale: 1,
                     maxScale: 3,
                     child: property.hasOrthomosaic()
-                        ? Image.network(
-                            property.orthomosaicUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                _propertyThumbnail(property),
+                        ? OrthomosaicImage(
+                            stored: property.orthomosaicUrl!,
+                            placeholder: _propertyThumbnail(property),
                           )
                         : _propertyThumbnail(property),
                   ),
@@ -3597,11 +3594,9 @@ class _HomeDashboardState extends State<HomeDashboard> {
                           height: 170,
                           width: double.infinity,
                           child: property.hasOrthomosaic()
-                              ? Image.network(
-                                  property.orthomosaicUrl!,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) =>
-                                      _propertyThumbnail(property),
+                              ? OrthomosaicImage(
+                                  stored: property.orthomosaicUrl!,
+                                  placeholder: _propertyThumbnail(property),
                                 )
                               : _propertyThumbnail(property),
                         ),

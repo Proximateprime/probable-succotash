@@ -245,7 +245,9 @@ class _WebODMScreenState extends State<WebODMScreen> {
         return;
       }
 
-      String? orthomosaicUrl;
+      // The bucket is private: save the storage path, not a link. The app
+      // makes a signed link each time it shows the image.
+      String? orthomosaicPath;
       String? orthomosaicWarning;
       final orthoFile = _selectedOrthoFile;
       final orthoBytes = _orthoBytes;
@@ -259,9 +261,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
               .from(DbNames.orthomosaicsBucket)
               .uploadBinary(storagePath, orthoBytes);
 
-          orthomosaicUrl = supabase.client.storage
-              .from(DbNames.orthomosaicsBucket)
-              .getPublicUrl(storagePath);
+          orthomosaicPath = storagePath;
         } catch (e) {
           orthomosaicWarning =
               'Map imported, but the preview image could not be uploaded.';
@@ -272,13 +272,13 @@ class _WebODMScreenState extends State<WebODMScreen> {
       // The preview is stretched over the map's outline. When a new image
       // was chosen but didn't upload, drop the old one rather than show it
       // over a different outline.
-      final clearOldPreview = orthoFile != null && orthomosaicUrl == null;
+      final clearOldPreview = orthoFile != null && orthomosaicPath == null;
       await supabase.updateProperty(
         widget.propertyId,
         {
           'map_geojson': storedMapValue,
-          if (orthomosaicUrl != null || clearOldPreview)
-            'orthomosaic_url': orthomosaicUrl,
+          if (orthomosaicPath != null || clearOldPreview)
+            'orthomosaic_url': orthomosaicPath,
         },
       );
 

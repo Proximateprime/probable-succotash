@@ -23,6 +23,7 @@ import '../models/session_model.dart';
 import '../services/map_service.dart';
 import '../services/network_status_service.dart';
 import '../services/offline_session_service.dart';
+import '../services/storage_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/coverage_area.dart';
 import '../utils/coverage_geometry.dart';
@@ -86,6 +87,8 @@ class _TrackingScreenState extends State<TrackingScreen>
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   Property? _property;
+  // Signed link to the property's map image (the bucket is private).
+  String? _orthomosaicDisplayUrl;
   // Map context saved with a resumed draft, used when the property can't be
   // loaded (offline or removed) and written back into later drafts.
   List<Map<String, dynamic>>? _draftExclusionZones;
@@ -963,6 +966,12 @@ class _TrackingScreenState extends State<TrackingScreen>
     }
   }
 
+  Future<void> _loadOrthomosaicUrl(String? stored) async {
+    final url = await StorageService.orthomosaicDisplayUrl(stored);
+    if (!mounted || _property?.orthomosaicUrl != stored) return;
+    setState(() => _orthomosaicDisplayUrl = url);
+  }
+
   Future<void> _loadPropertyMapData() async {
     try {
       final supabase = context.read<SupabaseService>();
@@ -1000,6 +1009,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         _activeZoneSelection = _resumedZoneSelection(sprayableZones);
         _isLoadingMap = false;
       });
+      _loadOrthomosaicUrl(property.orthomosaicUrl);
 
       if (bounds != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4051,7 +4061,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                           evictErrorTileStrategy:
                               EvictErrorTileStrategy.notVisibleRespectMargin,
                         ),
-                        if (_property?.hasOrthomosaic() == true &&
+                        if (_orthomosaicDisplayUrl != null &&
                             _mapBounds != null)
                           OverlayImageLayer(
                             overlayImages: [
@@ -4059,7 +4069,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                                 bounds: _mapBounds!,
                                 opacity: 0.9,
                                 imageProvider:
-                                    NetworkImage(_property!.orthomosaicUrl!),
+                                    NetworkImage(_orthomosaicDisplayUrl!),
                               ),
                             ],
                           ),
