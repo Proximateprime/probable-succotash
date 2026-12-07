@@ -24,6 +24,8 @@ import '../services/map_service.dart';
 import '../services/network_status_service.dart';
 import '../services/offline_session_service.dart';
 import '../services/supabase_service.dart';
+import '../utils/coverage_area.dart';
+import '../utils/coverage_geometry.dart';
 import '../utils/map_tile_defaults.dart';
 import '../utils/session_stats.dart';
 import '../widgets/app_ui.dart';
@@ -119,7 +121,12 @@ class _TrackingScreenState extends State<TrackingScreen>
   // A recorded point starts a new segment (no distance bridged) after a gap
   // this long or a hop this far from the previous point.
   static const int _segmentGapSeconds = 10;
-  static const double _segmentGapMeters = 10.0;
+  // A point is only recorded after moving up to about 12.5 m (GPS noise
+  // floor plus the standing-still guard), so a gap needs a clearly bigger
+  // hop than that, or slow walking would start a new segment every point
+  // and count as zero distance.
+  static const double _segmentGapMeters = 25.0;
+  static const double _dropoutHopMeters = 13.0;
   // How often the in-progress job is saved on the device.
   static const int _draftSaveIntervalSecondsOnline = 5;
   static const int _draftSaveIntervalSecondsOffline = 2;
@@ -178,6 +185,9 @@ class _TrackingScreenState extends State<TrackingScreen>
   bool _isSaving = false;
   // Last fix that passed the accuracy gate; drives auto-pause and smoothing.
   DateTime? _lastGoodFixAt;
+  // The next recorded point starts a new segment (after a pause, an undo or
+  // reopening a saved job), so the hop into it isn't counted as sprayed.
+  bool _breakSegmentAtNextPoint = true;
   // True while fixes are too inaccurate to record (shown as a hint).
   bool _gpsWeak = false;
   // Set when location is off or permission is missing; shows a blocking card.
@@ -194,12 +204,13 @@ class _TrackingScreenState extends State<TrackingScreen>
   // Cached getters compare against this to skip expensive recomputation.
   int _pathVersion = 0;
   int _renderPathVersion = -1;
-  List<LatLng> _cachedRenderPath = const [];
+  List<List<LatLng>> _cachedRenderPath = const [];
   int _distanceVersion = -1;
   double _cachedDistanceMiles = 0;
   int _coverageVersion = -1;
-  double _cachedSwathForCoverage = 0;
-  double _cachedCoveragePercent = 0;
+  String _coverageKey = '';
+  DateTime _coverageComputedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  CoverageEstimate _cachedCoverage = CoverageEstimate.empty;
   int _heatCellsVersion = -1;
   double _cachedSwathForHeat = 0;
   List<_OverlapHeatCell> _cachedHeatCells = const [];
@@ -317,17 +328,25 @@ class _TrackingScreenState extends State<TrackingScreen>
   /// Uses Douglas-Peucker to intelligently reduce points so curves and circles
   /// look clean. The full _paths list is kept for accurate coverage % math.
   /// Result is cached and only recomputed when _pathVersion changes.
-  List<LatLng> _smoothedRenderPath() {
+  List<List<LatLng>> _smoothedRenderPath() {
     if (_pathVersion == _renderPathVersion) return _cachedRenderPath;
     _renderPathVersion = _pathVersion;
-    if (_paths.length < 3) {
-      _cachedRenderPath =
-          _paths.map((p) => LatLng(p.latitude, p.longitude)).toList();
-    } else {
-      final raw =
-          _paths.map((p) => LatLng(p.latitude, p.longitude)).toList();
-      _cachedRenderPath = _douglasPeucker(raw, _dpToleranceDeg);
+    // One line per stretch of driving, so a pause or GPS gap is not drawn
+    // as a sprayed straight line.
+    final segments = <List<LatLng>>[];
+    var current = <LatLng>[];
+    for (final p in _paths) {
+      if (p.segmentStart && current.isNotEmpty) {
+        segments.add(current);
+        current = <LatLng>[];
+      }
+      current.add(LatLng(p.latitude, p.longitude));
     }
+    if (current.isNotEmpty) segments.add(current);
+    _cachedRenderPath = [
+      for (final segment in segments)
+        segment.length < 3 ? segment : _douglasPeucker(segment, _dpToleranceDeg),
+    ];
     return _cachedRenderPath;
   }
 
@@ -1114,6 +1133,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         // Only fixes that pass the accuracy gate (and aren't an obvious jump)
         // feed the smoothing window, so a bad fix can't drag good ones off.
         var currentPoint = rawPoint;
+        final previousGoodFixAt = _lastGoodFixAt;
         if (accuracyOk) {
           final lastGood = _lastGoodFixAt;
           final gapSeconds =
@@ -1151,19 +1171,27 @@ class _TrackingScreenState extends State<TrackingScreen>
             final heading = _effectiveReachHeadingDegrees();
             // A long gap or a big hop since the last point starts a new
             // segment, so the straight bridge isn't counted as coverage.
+            // The gap is timed from the last good GPS fix, not the last
+            // recorded point: slow walking can take well over 10 seconds
+            // between recorded points without any signal being lost.
             var startsSegment = false;
             if (_paths.isNotEmpty) {
               final last = _paths.last;
-              final gapSeconds = now.difference(last.timestamp).inSeconds;
+              final fixGapSeconds = previousGoodFixAt == null
+                  ? 0
+                  : now.difference(previousGoodFixAt).inSeconds;
               final hopMeters = Geolocator.distanceBetween(
                 last.latitude,
                 last.longitude,
                 currentPoint.latitude,
                 currentPoint.longitude,
               );
-              startsSegment = gapSeconds > _segmentGapSeconds ||
-                  hopMeters > _segmentGapMeters;
+              startsSegment = _breakSegmentAtNextPoint ||
+                  hopMeters > _segmentGapMeters ||
+                  (fixGapSeconds > _segmentGapSeconds &&
+                      hopMeters > _dropoutHopMeters);
             }
+            _breakSegmentAtNextPoint = false;
             // Store the smoothed coordinate so the rendered path is clean
             // even when the raw GPS signal jitters between consecutive fixes.
             final pathPoint = TrackingPath(
@@ -1418,7 +1446,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         'property_id': widget.propertyId,
         if (supabase.currentUserId != null) 'user_id': supabase.currentUserId,
         'start_time': _sessionStartedAt.toUtc().toIso8601String(),
-        'coverage_percent': _liveCoveragePercent(),
+        'coverage_percent': _liveCoveragePercent(fresh: true),
         'paths': _paths.map((p) => p.toJson()).toList(),
         // No proof_pdf_url here: a null would clear a stored PDF on sync.
         if (_rawGnssObsContent != null) 'raw_gnss_data': _rawGnssObsContent,
@@ -1477,6 +1505,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         // Clear stale positions so the first fix after resume isn't blended
         // with pre-pause coordinates (avoids phantom teleport lines).
         _gpsSmoothingBuffer.clear();
+        _breakSegmentAtNextPoint = true;
         _autoPausedByInactivity = false;
         // Restart the inactivity clock on every resume; keeping the old
         // value would auto-pause again on the very next fix.
@@ -1517,6 +1546,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       // Clear smoothing buffer so next GPS fix isn't blended with undone
       // positions, and bump the cache version so stats are recalculated.
       _gpsSmoothingBuffer.clear();
+      _breakSegmentAtNextPoint = true;
       _pathVersion++;
     });
 
@@ -2026,7 +2056,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     final supabase = context.read<SupabaseService>();
     final mapService = context.read<MapService>();
     final distance = mapService.calculateDistanceMiles(_paths);
-    final coverage = _liveCoveragePercent();
+    final coverage = _liveCoveragePercent(fresh: true);
     final rawObs = _highAccuracyGnssEnabled ? _buildObsContent() : null;
     final summary = _buildSessionSummary();
     _rawGnssObsContent = rawObs;
@@ -2059,7 +2089,17 @@ class _TrackingScreenState extends State<TrackingScreen>
         await OfflineSessionService().enqueueSession(payload);
         _queuedCompletionPayload = payload;
       } catch (_) {
-        // The in-progress draft is still on the device as a fallback.
+        // Neither the server nor the device took it. Don't claim it's
+        // saved: say so and let the user press Stop again.
+        _finishSaving();
+        if (!mounted) return;
+        _showSnackBar(
+          AppSnackBar.error(
+            'Could not save the job. Check your connection and press Stop again.',
+          ),
+        );
+        _reopenAfterFailedSave();
+        return;
       }
 
       _finishSaving();
@@ -2108,7 +2148,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     final mapService = context.read<MapService>();
 
     final distance = mapService.calculateDistanceMiles(_paths);
-    final coverage = _liveCoveragePercent();
+    final coverage = _liveCoveragePercent(fresh: true);
     final rawObs = _highAccuracyGnssEnabled ? _buildObsContent() : null;
     final summary = _buildSessionSummary();
     _rawGnssObsContent = rawObs;
@@ -2198,7 +2238,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     final mapService = context.read<MapService>();
     final offline = OfflineSessionService();
     final distance = mapService.calculateDistanceMiles(_paths);
-    final coverage = _liveCoveragePercent();
+    final coverage = _liveCoveragePercent(fresh: true);
     final rawObs = _highAccuracyGnssEnabled ? _buildObsContent() : null;
     final summary = _buildSessionSummary(
       partialCompletionReason: 'Low product warning',
@@ -2410,9 +2450,10 @@ class _TrackingScreenState extends State<TrackingScreen>
       return math.min(total, _estimatedSprayedAreaSqMeters());
     }
 
-    final coveragePoints = _coveragePolygonPoints();
-    if (coveragePoints.length < 3) return 0;
-    return _polygonAreaSqMeters(coveragePoints);
+    // Ground under the swath, each spot counted once. Distance x swath
+    // minus this is the ground that was sprayed more than once.
+    if (_paths.length < 2) return 0;
+    return _trueCoverage().sweptAreaSqMeters;
   }
 
   double? _remainingProductPercent() {
@@ -2941,41 +2982,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     return totalArea;
   }
 
-  List<LatLng> _coveragePolygonPoints() {
-    if (_reachModeEnabled) {
-      return const [];
-    }
-
-    final mapService = context.read<MapService>();
-    final raw = mapService.generateCoveragePolygon(_paths, _swathWidthFeet);
-    final points = raw.map((p) => LatLng(p[0], p[1])).toList();
-
-    final clipped = points.where((p) {
-      final insideOuter = _outerBoundaryRing.length < 3
-          ? true
-          : _pointInPolygon(p, _outerBoundaryRing);
-      if (!insideOuter) return false;
-
-      if (!_isInsideActiveSprayZone(p)) return false;
-
-      for (final ring in _exclusionRings) {
-        if (ring.length >= 3 && _pointInPolygon(p, ring)) {
-          return false;
-        }
-      }
-
-      return true;
-    }).toList();
-
-    if (clipped.length < 3) return const [];
-
-    if (!_samePoint(clipped.first, clipped.last)) {
-      clipped.add(clipped.first);
-    }
-
-    return clipped;
-  }
-
   List<_OverlapHeatCell> _buildOverlapHeatCells() {
     if (_paths.length < 3) return const [];
     if (_pathVersion == _heatCellsVersion &&
@@ -3024,68 +3030,90 @@ class _TrackingScreenState extends State<TrackingScreen>
     return _cachedDistanceMiles;
   }
 
-  double _liveCoveragePercent() {
+  double _liveCoveragePercent({bool fresh = false}) {
     if (_paths.length < 2) return 0;
-    // Cache key includes path version + swath to avoid stale results.
-    if (_pathVersion == _coverageVersion &&
-        _swathWidthFeet == _cachedSwathForCoverage) {
-      return _cachedCoveragePercent;
+    final estimate = _trueCoverage(fresh: fresh);
+    if (estimate.targetAreaSqMeters <= 0) return 0;
+    if (_reachModeEnabled) {
+      final percent =
+          _reachCoveredAreaSqMeters() / estimate.targetAreaSqMeters * 100;
+      return percent.clamp(0.0, 100.0).toDouble();
     }
-    _coverageVersion = _pathVersion;
-    _cachedSwathForCoverage = _swathWidthFeet;
-
-    final coveredSqMeters = _reachModeEnabled
-        ? _reachCoveredAreaSqMeters()
-        : ((_distanceMiles() * 1609.34) * (_swathWidthFeet * 0.3048));
-
-    final sprayableZones = _sprayableZones();
-    final activeZone = _activeSprayableZone();
-
-    double sprayableAreaSqMeters;
-    if (activeZone != null) {
-      sprayableAreaSqMeters = _polygonAreaSqMeters(activeZone.ring);
-    } else if (sprayableZones.isNotEmpty) {
-      sprayableAreaSqMeters = sprayableZones.fold<double>(
-        0,
-        (sum, zone) => sum + _polygonAreaSqMeters(zone.ring),
-      );
-    } else {
-      final hasOuterBoundary = _outerBoundaryRing.length >= 3;
-      final mapAreaSqMeters = hasOuterBoundary
-          ? _polygonAreaSqMeters(_outerBoundaryRing)
-          : _boundsAreaSqMeters(_mapBounds);
-
-      if (mapAreaSqMeters <= 0) return 0;
-
-      final excludedAreaSqMeters = _exclusionRings.fold<double>(
-        0,
-        (sum, ring) => sum + _polygonAreaSqMeters(ring),
-      );
-
-      sprayableAreaSqMeters =
-          math.max(1, mapAreaSqMeters - excludedAreaSqMeters);
-    }
-
-    sprayableAreaSqMeters = math.max(1, sprayableAreaSqMeters);
-
-    final percent = (coveredSqMeters / sprayableAreaSqMeters) * 100;
-    _cachedCoveragePercent = percent.clamp(0, 100).toDouble();
-    return _cachedCoveragePercent;
+    return estimate.coveragePercent;
   }
 
-  double _boundsAreaSqMeters(LatLngBounds? bounds) {
-    if (bounds == null) return 0;
-    final distance = const Distance();
-    final midLat = (bounds.north + bounds.south) / 2;
-    final widthMeters = distance(
-      LatLng(midLat, bounds.west),
-      LatLng(midLat, bounds.east),
+  /// Ground really covered so far, each spot counted once however many times
+  /// it was passed, against the area being sprayed (the selected zone, every
+  /// sprayable zone, the property boundary or the map view, minus exclusion
+  /// zones). Pauses and GPS gaps are not counted as sprayed.
+  CoverageEstimate _trueCoverage({bool fresh = false}) {
+    final key = [
+      _swathWidthFeet,
+      _reachModeEnabled,
+      _activeZoneSelection,
+      identityHashCode(_specialZones),
+      identityHashCode(_outerBoundaryRing),
+      identityHashCode(_exclusionRings),
+      _mapBounds?.north,
+      _mapBounds?.south,
+      _mapBounds?.east,
+      _mapBounds?.west,
+    ].join('|');
+    final now = DateTime.now();
+    final sameSetup = key == _coverageKey;
+    if (sameSetup && _pathVersion == _coverageVersion) return _cachedCoverage;
+    // While driving, the path grows every second; working it out every
+    // couple of seconds is plenty and keeps the phone cool.
+    if (!fresh &&
+        sameSetup &&
+        _isTracking &&
+        now.difference(_coverageComputedAt) < const Duration(seconds: 2)) {
+      return _cachedCoverage;
+    }
+
+    GeoPoint geo(LatLng p) => GeoPoint(p.latitude, p.longitude);
+    List<GeoPoint> ring(List<LatLng> points) => points.map(geo).toList();
+
+    final targets = <List<GeoPoint>>[];
+    final activeZone = _activeSprayableZone();
+    final sprayableZones = _sprayableZones();
+    if (activeZone != null) {
+      targets.add(ring(activeZone.ring));
+    } else if (sprayableZones.isNotEmpty) {
+      targets.addAll(sprayableZones.map((zone) => ring(zone.ring)));
+    } else if (_outerBoundaryRing.length >= 3) {
+      targets.add(ring(_outerBoundaryRing));
+    } else if (_mapBounds != null) {
+      final b = _mapBounds!;
+      targets.add([
+        GeoPoint(b.south, b.west),
+        GeoPoint(b.south, b.east),
+        GeoPoint(b.north, b.east),
+        GeoPoint(b.north, b.west),
+      ]);
+    }
+
+    final points = <GeoPoint>[];
+    final gaps = <int>{};
+    if (!_reachModeEnabled) {
+      for (var i = 0; i < _paths.length; i++) {
+        final p = _paths[i];
+        points.add(GeoPoint(p.latitude, p.longitude));
+        if (p.segmentStart) gaps.add(i);
+      }
+    }
+
+    _cachedCoverage = estimateCoverage(
+      points: points,
+      gapStarts: gaps,
+      swathWidthMeters: _swathWidthFeet * 0.3048,
+      targetRings: targets,
+      excludedRings: _exclusionRings.map(ring).toList(),
     );
-    final heightMeters = distance(
-      LatLng(bounds.south, bounds.west),
-      LatLng(bounds.north, bounds.west),
-    );
-    return widthMeters * heightMeters;
+    _coverageKey = key;
+    _coverageVersion = _pathVersion;
+    _coverageComputedAt = now;
+    return _cachedCoverage;
   }
 
   double _polygonAreaSqMeters(List<LatLng> polygon) {
@@ -4032,14 +4060,16 @@ class _TrackingScreenState extends State<TrackingScreen>
                         if ((_reachModeEnabled && _reachCoveragePolygons().isNotEmpty) || (!_reachModeEnabled && _paths.length >= 2))
                           PolylineLayer(
                             polylines: [
-                              Polyline(
-                                // Render the Douglas-Peucker smoothed path so
-                                // circles and curves look clean; full _paths is
-                                // still used for accurate coverage % calculation.
-                                points: _smoothedRenderPath(),
-                                strokeWidth: 4,
-                                color: Colors.green,
-                              ),
+                              // Douglas-Peucker smoothed so curves look clean;
+                              // the full _paths list is still used for the
+                              // coverage numbers.
+                              for (final segment in _smoothedRenderPath())
+                                if (segment.length >= 2)
+                                  Polyline(
+                                    points: segment,
+                                    strokeWidth: 4,
+                                    color: Colors.green,
+                                  ),
                             ],
                           ),
                         if (_showOverlapHeatmap)
@@ -4084,40 +4114,44 @@ class _TrackingScreenState extends State<TrackingScreen>
                         if ((_reachModeEnabled && _reachCoveragePolygons().isNotEmpty) || (!_reachModeEnabled && _paths.length >= 2))
                           Builder(
                             builder: (context) {
-                              final coveragePoints = _coveragePolygonPoints();
-                              final reachPolygons = _reachCoveragePolygons();
-                              if (!_reachModeEnabled &&
-                                  coveragePoints.length < 3) {
-                                return const SizedBox.shrink();
+                              if (!_reachModeEnabled) {
+                                // The sprayed band: one swath-wide stroke
+                                // along each stretch of driving, sized in
+                                // meters so it matches the ground at any zoom.
+                                return PolylineLayer(
+                                  polylines: [
+                                    for (final segment
+                                        in _smoothedRenderPath())
+                                      if (segment.length >= 2)
+                                        Polyline(
+                                          points: segment,
+                                          strokeWidth: math.max(
+                                              0.3, _swathWidthFeet * 0.3048),
+                                          useStrokeWidthInMeter: true,
+                                          color: Colors.green
+                                              .withValues(alpha: 0.22),
+                                        ),
+                                  ],
+                                );
                               }
-                              if (_reachModeEnabled && reachPolygons.isEmpty) {
+                              final reachPolygons = _reachCoveragePolygons();
+                              if (reachPolygons.isEmpty) {
                                 return const SizedBox.shrink();
                               }
                               return PolygonLayer(
-                                polygons: _reachModeEnabled
-                                    ? reachPolygons
-                                        .where((ring) => ring.length >= 3)
-                                        .map(
-                                          (ring) => Polygon(
-                                            points: ring,
-                                            color: Colors.green
-                                                .withValues(alpha: 0.22),
-                                            borderColor: Colors.green,
-                                            borderStrokeWidth: 1.4,
-                                            isFilled: true,
-                                          ),
-                                        )
-                                        .toList(growable: false)
-                                    : [
-                                        Polygon(
-                                          points: coveragePoints,
-                                          color: Colors.green
-                                              .withValues(alpha: 0.22),
-                                          borderColor: Colors.green,
-                                          borderStrokeWidth: 1.4,
-                                          isFilled: true,
-                                        ),
-                                      ],
+                                polygons: reachPolygons
+                                    .where((ring) => ring.length >= 3)
+                                    .map(
+                                      (ring) => Polygon(
+                                        points: ring,
+                                        color: Colors.green
+                                            .withValues(alpha: 0.22),
+                                        borderColor: Colors.green,
+                                        borderStrokeWidth: 1.4,
+                                        isFilled: true,
+                                      ),
+                                    )
+                                    .toList(growable: false),
                               ).animate().fadeIn(
                                     duration: 280.ms,
                                     curve: Curves.easeOut,
