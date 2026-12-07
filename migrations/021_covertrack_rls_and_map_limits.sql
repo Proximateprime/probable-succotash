@@ -26,7 +26,18 @@
 --    ct_find_worker_by_email(email). It is SECURITY DEFINER on purpose (a
 --    caller can't see other profiles), so the advisor will still list it. It
 --    only answers company admins, only for an exact email, only for worker
---    accounts, and only returns id, email and role.
+--    accounts, and only returns id, email and role. It matches the verified
+--    sign-in email in auth.users, not the editable profile email.
+-- 6. Closes gaps a security review found:
+--    - a profile's email now always follows the sign-in email, so nobody can
+--      pose as another person's address;
+--    - jobs can only be recorded on properties you own or are assigned to;
+--    - workers can delete only unfinished jobs, so finished proof of
+--      application stays for the company; owners can delete jobs on their
+--      own properties;
+--    - assigned_to accepts only worker accounts;
+--    - new proof PDFs and photos must go in a folder named after the
+--      uploader (older files stay readable by their owner).
 
 begin;
 
@@ -236,11 +247,21 @@ create policy ct_owners_delete_own_properties
   using (owner_id = auth.uid());
 
 drop policy if exists ct_users_delete_own_tracking_sessions on public.ct_tracking_sessions;
+-- Your own unfinished jobs, or any job on a property you own. A worker
+-- can't erase a finished job, which is the company's proof of application.
 create policy ct_users_delete_own_tracking_sessions
   on public.ct_tracking_sessions
   for delete
   to authenticated
-  using (user_id = auth.uid());
+  using (
+    (user_id = auth.uid() and end_time is null)
+    or exists (
+      select 1
+      from public.ct_properties pr
+      where pr.id = ct_tracking_sessions.property_id
+        and pr.owner_id = auth.uid()
+    )
+  );
 
 -- -------------------------------------------------------------------------
 -- 4. Team read access (read only)
@@ -313,9 +334,11 @@ begin
   end if;
 
   return query
-  select p.id, p.email, p.role
+  select p.id, u.email::text, p.role
   from public.ct_profiles p
-  where lower(p.email) = lower(trim(worker_email))
+  join auth.users u on u.id = p.id
+  where lower(u.email) = lower(trim(worker_email))
+    and u.email_confirmed_at is not null
     and lower(coalesce(p.role, '')) = 'worker'
   limit 1;
 end;
@@ -323,5 +346,122 @@ $$;
 
 revoke all on function public.ct_find_worker_by_email(text) from public, anon;
 grant execute on function public.ct_find_worker_by_email(text) to authenticated;
+
+-- -------------------------------------------------------------------------
+-- 6. Security review follow-ups
+-- -------------------------------------------------------------------------
+
+-- 6a. A profile's email always follows the sign-in email.
+create or replace function public.ct_profiles_lock_email()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  signin_email text;
+begin
+  select u.email into signin_email from auth.users u where u.id = new.id;
+  if signin_email is not null then
+    new.email := signin_email;
+  elsif tg_op = 'UPDATE' then
+    new.email := old.email;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.ct_profiles_lock_email() from public, anon, authenticated;
+
+drop trigger if exists trg_ct_profiles_lock_email on public.ct_profiles;
+create trigger trg_ct_profiles_lock_email
+  before insert or update of email on public.ct_profiles
+  for each row
+  execute function public.ct_profiles_lock_email();
+
+-- 6b. Jobs only on properties you own or are assigned to.
+drop policy if exists ct_users_insert_own_tracking_sessions on public.ct_tracking_sessions;
+create policy ct_users_insert_own_tracking_sessions
+  on public.ct_tracking_sessions
+  for insert
+  to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.ct_properties pr
+      where pr.id = property_id
+        and (pr.owner_id = auth.uid() or auth.uid() = any (pr.assigned_to))
+    )
+  );
+
+drop policy if exists ct_users_update_own_tracking_sessions on public.ct_tracking_sessions;
+create policy ct_users_update_own_tracking_sessions
+  on public.ct_tracking_sessions
+  for update
+  to authenticated
+  using (user_id = auth.uid())
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1
+      from public.ct_properties pr
+      where pr.id = property_id
+        and (pr.owner_id = auth.uid() or auth.uid() = any (pr.assigned_to))
+    )
+  );
+
+-- 6c. assigned_to accepts only worker accounts.
+create or replace function public.ct_check_assigned_workers()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  bad_count integer;
+begin
+  if new.assigned_to is null or cardinality(new.assigned_to) = 0 then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and new.assigned_to is not distinct from old.assigned_to then
+    return new;
+  end if;
+
+  select count(*) into bad_count
+  from unnest(new.assigned_to) as a(worker_id)
+  where not exists (
+    select 1 from public.ct_profiles p
+    where p.id = a.worker_id and lower(coalesce(p.role, '')) = 'worker'
+  );
+
+  if bad_count > 0 then
+    raise exception 'Only CoverTrack worker accounts can be assigned to a property.';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.ct_check_assigned_workers() from public, anon, authenticated;
+
+drop trigger if exists trg_ct_check_assigned_workers on public.ct_properties;
+create trigger trg_ct_check_assigned_workers
+  before insert or update of assigned_to on public.ct_properties
+  for each row
+  execute function public.ct_check_assigned_workers();
+
+-- 6d. New proof files go in a folder named after the uploader
+-- (<user id>/proof-pdfs/..., <user id>/session-photos/...). Reading stays
+-- owner-only, so files uploaded before this change still open.
+drop policy if exists ct_proof_pdfs_insert_own on storage.objects;
+create policy ct_proof_pdfs_insert_own
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'ct-proof-pdfs'
+    and owner = auth.uid()
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
 
 commit;

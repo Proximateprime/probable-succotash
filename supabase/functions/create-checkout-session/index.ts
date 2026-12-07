@@ -106,7 +106,9 @@ Deno.serve(async (req: Request) => {
   }
 
   const mode = billing_period === 'monthly' ? 'subscription' : 'payment';
-  const metadata = { user_id: user.id, tier, billing_period };
+  // app tags this checkout as CoverTrack's, so the webhook can ignore other
+  // apps' payments if they share the Stripe account.
+  const metadata = { app: 'covertrack', user_id: user.id, tier, billing_period };
 
   try {
     const session = await stripe.checkout.sessions.create({
@@ -117,7 +119,7 @@ Deno.serve(async (req: Request) => {
       metadata,
       // The webhook reads these when a subscription is cancelled.
       ...(mode === 'subscription'
-        ? { subscription_data: { metadata: { user_id: user.id, tier } } }
+        ? { subscription_data: { metadata: { app: 'covertrack', user_id: user.id, tier } } }
         : {}),
       success_url: `${appUrl}payment-success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${appUrl}payment-cancelled`,
