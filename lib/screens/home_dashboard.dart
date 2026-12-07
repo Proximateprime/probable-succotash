@@ -205,7 +205,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           Navigator.of(context)
-              .pushNamedAndRemoveUntil('/login', (route) => false);
+              .pushNamedAndRemoveUntil('/', (route) => false);
         });
         return;
       }
@@ -449,7 +449,7 @@ class _HomeDashboardState extends State<HomeDashboard> {
       await supabase.signOut();
       if (mounted) {
         Navigator.of(context)
-            .pushNamedAndRemoveUntil('/login', (route) => false);
+            .pushNamedAndRemoveUntil('/', (route) => false);
       }
     } catch (e) {
       if (!mounted) return;

@@ -24,8 +24,15 @@ String friendlyAuthErrorText(Object error) {
   if (m.contains('rate limit') || m.contains('for security purposes')) {
     return 'Too many attempts. Wait a minute and try again.';
   }
-  if (m.contains('password') && (m.contains('at least') || m.contains('weak'))) {
+  // Check the character mix rule first: its text also says "at least".
+  if (m.contains('password') && m.contains('one character')) {
+    return 'Your password needs a mix of letters and numbers. Try adding a capital letter and a number.';
+  }
+  if (m.contains('password') && m.contains('at least 6')) {
     return 'Password must be at least 6 characters.';
+  }
+  if (m.contains('password') && m.contains('weak')) {
+    return 'That password is too easy to guess. Try a longer one.';
   }
   return 'Something went wrong. Please try again.';
 }

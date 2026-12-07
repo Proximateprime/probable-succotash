@@ -83,7 +83,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       gradientStart: Color(0xFF00695C),
       gradientEnd: Color(0xFF1565C0),
       title: 'Finish Job',
-      subtitle: 'Tap Stop or Mark Done to finalize the session.',
+      subtitle: 'Tap Stop when you\'re done to save the job.',
       description: 'Generate a signed PDF proof with route and coverage for your records.',
     ),
     _Slide(

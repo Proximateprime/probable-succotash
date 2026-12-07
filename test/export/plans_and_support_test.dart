@@ -25,6 +25,11 @@ void main() {
         expect(plan.features, isNot(contains(feature)), reason: plan.name);
       }
       expect(plan.description.contains('SprayMap'), isFalse);
+      for (final feature in plan.features) {
+        final f = feature.toLowerCase();
+        expect(f.contains('cloud storage'), isFalse, reason: feature);
+        expect(f.contains('acres'), isFalse, reason: feature);
+      }
     }
   });
 

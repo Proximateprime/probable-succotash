@@ -182,6 +182,19 @@ class _LoginScreenState extends State<LoginScreen> {
         password: _passwordController.text,
       );
 
+      // Supabase answers a sign-up for an email that already has an account
+      // with a user that has no identities, and sends no new email.
+      if (response.user?.identities?.isEmpty == true) {
+        if (!mounted) return;
+        setState(() {
+          _isSignUp = false;
+          _statusMessage =
+              'That email already has an account. Sign in instead, or tap Forgot password.';
+          _statusIsError = true;
+        });
+        return;
+      }
+
       final newUserId = response.user?.id ?? supabase.currentUserId;
 
       if (newUserId != null) {
@@ -221,6 +234,12 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // Transparent bar so a back arrow shows when there is somewhere to go.
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+      ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),

@@ -19,7 +19,9 @@ class LandingPage extends StatelessWidget {
   void _openContact(BuildContext context) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const BugReportScreen()),
+      MaterialPageRoute(
+        builder: (_) => const BugReportScreen(title: 'Contact us'),
+      ),
     );
   }
 
@@ -190,7 +192,7 @@ class LandingPage extends StatelessWidget {
               .slideY(begin: 0.14, end: 0, delay: 80.ms, duration: 420.ms),
           const SizedBox(height: 12),
           Text(
-            'Live coverage tracking and professional proof. Save 10–30% on chemicals, eliminate wasteful overlaps, and give clients undeniable proof.',
+            'Live coverage tracking and professional proof. See exactly where you have sprayed, cut wasteful overlaps, and give clients clear proof.',
             style: GoogleFonts.roboto(
               fontSize: 16,
               height: 1.45,
@@ -330,7 +332,7 @@ class LandingPage extends StatelessWidget {
     const cards = [
       LandingInfoCard(
         icon: Icons.compare_arrows_outlined,
-        title: 'Technicians still cross lines 10–20 times per job',
+        title: 'Overlaps and missed strips are common without a map.',
         subtitle: 'Wasting product and time.',
         iconColor: Color(0xFFB26A00),
         iconBackgroundColor: Color(0xFFFFF1D6),
@@ -339,7 +341,7 @@ class LandingPage extends StatelessWidget {
       LandingInfoCard(
         icon: Icons.money_off_csred_outlined,
         title: 'Heavy overlaps to be safe',
-        subtitle: '10–30% chemical waste is common.',
+        subtitle: 'Extra passes use extra product.',
         iconColor: Color(0xFF9C3B2E),
         iconBackgroundColor: Color(0xFFFDE1DC),
         delayIndex: 2,
@@ -400,9 +402,9 @@ class LandingPage extends StatelessWidget {
       ),
       LandingInfoCard(
         icon: Icons.savings_outlined,
-        title: 'Save 10–30% on chemicals',
+        title: 'Use less product',
         subtitle:
-            'Cut wasteful double-dosing and reduce overlap without guessing.',
+            'See exactly where you\'ve already sprayed, so you skip the double passes.',
         delayIndex: 4,
       ),
     ];
@@ -486,7 +488,7 @@ class LandingPage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Plans from \$59 lifetime. Join the beta for 90 days free.',
+            'Free while CoverTrack is in beta.',
             style: GoogleFonts.roboto(
               fontWeight: FontWeight.w800,
               fontSize: 20,
@@ -495,7 +497,7 @@ class LandingPage extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            'Start with the core proof workflow now, then lock in early pricing once the beta closes.',
+            'Every feature is open during the beta. We\'ll tell you about pricing well before anything changes.',
             style: GoogleFonts.roboto(
               fontSize: 15,
               height: 1.45,
@@ -520,7 +522,7 @@ class LandingPage extends StatelessWidget {
                 );
               },
               icon: const Icon(Icons.payments_outlined),
-              label: const Text('See Plans & Pricing'),
+              label: const Text('See plans'),
             ),
           ),
         ],
@@ -542,7 +544,7 @@ class LandingPage extends StatelessWidget {
       child: Column(
         children: [
           Text(
-            'Join the Beta: 90 Days Free',
+            'Join the Free Beta',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
               fontSize: 28,
@@ -552,7 +554,7 @@ class LandingPage extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            'No credit card required. Cancel anytime.',
+            'Free while in beta. No credit card needed.',
             textAlign: TextAlign.center,
             style: GoogleFonts.roboto(
               fontSize: 15,
@@ -601,7 +603,7 @@ class LandingPage extends StatelessWidget {
               },
             ),
             LandingFooterLink(
-              label: 'Pricing',
+              label: 'Plans',
               onPressed: () {
                 Navigator.push(
                   context,
