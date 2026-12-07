@@ -5,6 +5,7 @@ import '../models/user_model.dart';
 import '../services/supabase_service.dart';
 import 'plan_selection_screen.dart';
 import 'property_detail_screen.dart';
+import '../widgets/app_ui.dart';
 
 class TeamOverviewScreen extends StatefulWidget {
   const TeamOverviewScreen({Key? key}) : super(key: key);
@@ -126,10 +127,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
           _loadFailed = true;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-                "Couldn't load your team. Check your connection and try again."),
-          ),
+          AppSnackBar.error("Couldn't load your team. Check your connection and try again."),
         );
       }
     }
@@ -286,10 +284,7 @@ class _TeamOverviewScreenState extends State<TeamOverviewScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-                "Couldn't save the assignments. Check your connection and try again."),
-          ),
+          AppSnackBar.error("Couldn't save the assignments. Check your connection and try again."),
         );
       }
     } finally {

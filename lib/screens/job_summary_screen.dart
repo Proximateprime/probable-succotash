@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../services/network_status_service.dart';
 import '../services/storage_service.dart';
+import '../widgets/app_ui.dart';
 
 class JobSummaryResult {
   const JobSummaryResult({
@@ -118,9 +119,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     if (!online) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("You're offline. Adding a photo needs an internet connection."),
-        ),
+        AppSnackBar.warning("You're offline. Adding a photo needs an internet connection."),
       );
       return;
     }
@@ -138,12 +137,10 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            source == ImageSource.camera
-                ? "Couldn't open the camera. Check that CoverTrack is allowed to use it."
-                : "Couldn't open your photos. Check that CoverTrack is allowed to use them.",
-          ),
+        AppSnackBar.error(
+          source == ImageSource.camera
+              ? "Couldn't open the camera. Check that CoverTrack is allowed to use it."
+              : "Couldn't open your photos. Check that CoverTrack is allowed to use them.",
         ),
       );
       return;
@@ -171,9 +168,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
       if (!mounted) return;
       if (ref == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Couldn't upload the photo. Please try again."),
-          ),
+          AppSnackBar.error("Couldn't upload the photo. Please try again."),
         );
       } else {
         setState(() {
@@ -187,9 +182,7 @@ class _JobSummaryScreenState extends State<JobSummaryScreen> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Couldn't upload the photo. Please try again."),
-          ),
+          AppSnackBar.error("Couldn't upload the photo. Please try again."),
         );
       }
     } finally {
