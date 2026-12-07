@@ -594,19 +594,6 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     );
   }
 
-  Future<void> _loadSessions() async {
-    try {
-      final supabase = context.read<SupabaseService>();
-      final sessions = await supabase.fetchPropertySessions(_property.id);
-      if (!mounted) return;
-      setState(() {
-        _sessions = sessions;
-      });
-    } catch (e) {
-      // Error loading
-    }
-  }
-
   void _prepareMapLayers() {
     final mapPoints = _extractGeoPoints(_property.mapGeojson);
     final outerPoints = _extractPolygonVertices(_property.outerBoundary);
@@ -699,6 +686,8 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       );
 
       if (mounted) {
+        // Reload the property as well as its jobs afterwards: finishing a job
+        // moves the treatment schedule on the server, so Next due changes.
         Navigator.push(
           context,
           MaterialPageRoute(
@@ -714,7 +703,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
               outdoorMode: outdoorMode,
             ),
           ),
-        ).then((_) => _loadSessions());
+        ).then((_) => _loadData());
       }
     } catch (e) {
       _showSnackBar(
