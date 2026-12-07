@@ -92,7 +92,13 @@ class OfflineSessionService {
 
   Future<int> getPendingCount() async {
     await _ensureInitialized();
-    return _allEntries().where((entry) => _statusOf(entry) == 'queued').length;
+    // Unfinished drafts (a job still being tracked, or one left after a
+    // crash) are kept for recovery but never synced, so they don't count.
+    return _allEntries().where((entry) {
+      if (_statusOf(entry) != 'queued') return false;
+      final isCompleted = _payloadOf(entry)['is_completed'];
+      return !(isCompleted is bool && !isCompleted);
+    }).length;
   }
 
   Future<int> getFailedCount() async {

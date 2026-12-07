@@ -4,11 +4,17 @@ class TrackingPath {
   final double? accuracy;
   final DateTime timestamp;
 
+  /// True when this point starts a new stretch of path, for example after a
+  /// pause or a GPS gap. The hop from the previous point into this one is not
+  /// real travel, so it is left out of distance and coverage.
+  final bool segmentStart;
+
   TrackingPath({
     required this.latitude,
     required this.longitude,
     this.accuracy,
     required this.timestamp,
+    this.segmentStart = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -16,6 +22,8 @@ class TrackingPath {
     'longitude': longitude,
     'accuracy': accuracy,
     'timestamp': timestamp.toIso8601String(),
+    // Only written when true so older readers and stored rows stay unchanged.
+    if (segmentStart) 'segment_start': true,
   };
 
   static TrackingPath fromJson(Map<String, dynamic> json) {
@@ -24,6 +32,7 @@ class TrackingPath {
       longitude: (json['longitude'] as num).toDouble(),
       accuracy: (json['accuracy'] as num?)?.toDouble(),
       timestamp: DateTime.parse(json['timestamp'] as String),
+      segmentStart: json['segment_start'] == true,
     );
   }
 }
