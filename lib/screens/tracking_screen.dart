@@ -91,6 +91,11 @@ class _TrackingScreenState extends State<TrackingScreen>
   // loaded (offline or removed) and written back into later drafts.
   List<Map<String, dynamic>>? _draftExclusionZones;
   Map<String, dynamic>? _draftOuterBoundary;
+  // Also saved with a draft, so a job reopened without a connection keeps
+  // its spray zones, the zone being sprayed and the map area.
+  List<Map<String, dynamic>>? _draftSpecialZones;
+  Map<String, dynamic>? _draftMapGeojson;
+  String? _draftZoneSelection;
   LatLngBounds? _mapBounds;
   List<LatLng> _propertyBoundary = [];
   List<Polygon> _exclusionPolygons = [];
@@ -588,6 +593,17 @@ class _TrackingScreenState extends State<TrackingScreen>
       final rawBoundary = draft['outer_boundary'];
       final draftBoundary =
           rawBoundary is Map ? Map<String, dynamic>.from(rawBoundary) : null;
+      final rawSpecial = draft['special_zones'];
+      final draftSpecial = rawSpecial is List
+          ? rawSpecial
+              .whereType<Map>()
+              .map((zone) => Map<String, dynamic>.from(zone))
+              .toList()
+          : null;
+      final rawGeojson = draft['map_geojson'];
+      final draftGeojson =
+          rawGeojson is Map ? Map<String, dynamic>.from(rawGeojson) : null;
+      final draftSelection = draft['active_zone_selection']?.toString();
 
       if (!mounted) return;
       setState(() {
@@ -599,6 +615,9 @@ class _TrackingScreenState extends State<TrackingScreen>
         }
         _draftExclusionZones = draftZones;
         _draftOuterBoundary = draftBoundary;
+        _draftSpecialZones = draftSpecial;
+        _draftMapGeojson = draftGeojson;
+        _draftZoneSelection = draftSelection;
         if (savedElapsed != null && savedElapsed >= 0) {
           _elapsedSeconds = savedElapsed;
         } else if (parsedStart != null && hydratedPaths.isNotEmpty) {
@@ -979,8 +998,7 @@ class _TrackingScreenState extends State<TrackingScreen>
         _outerBoundaryRing = outerBoundaryRing;
         _outerBoundaryDashed = outerBoundaryDashed;
         _specialZones = specialZones;
-        _activeZoneSelection =
-            sprayableZones.isEmpty ? '' : _allSprayableSelectionId;
+        _activeZoneSelection = _resumedZoneSelection(sprayableZones);
         _isLoadingMap = false;
       });
 
@@ -1012,8 +1030,12 @@ class _TrackingScreenState extends State<TrackingScreen>
   bool _applyDraftMapLayers() {
     final zones = _draftExclusionZones;
     final boundary = _draftOuterBoundary;
+    final special = _draftSpecialZones;
+    final geojson = _draftMapGeojson;
     final hasDraftLayers = (zones != null && zones.isNotEmpty) ||
-        boundary != null;
+        boundary != null ||
+        (special != null && special.isNotEmpty) ||
+        geojson != null;
     if (!hasDraftLayers) {
       setState(() => _isLoadingMap = false);
       return false;
@@ -1024,8 +1046,17 @@ class _TrackingScreenState extends State<TrackingScreen>
     final exclusionRingNotes = _extractExclusionRingNotes(zones);
     final outerBoundaryRing = _extractPolygonRing(boundary);
     final outerBoundaryDashed = _buildDashedBoundary(outerBoundaryRing);
-    final boundaryBounds = _buildBounds(outerBoundaryRing);
+    final mapPoints = _extractGeoPoints(geojson);
+    final mapBounds = _buildBounds(mapPoints);
+    final boundaryBounds = mapBounds ?? _buildBounds(outerBoundaryRing);
+    final specialZones = _extractSpecialZones(special);
+    final sprayableZones =
+        specialZones.where((zone) => zone.isSprayable).toList();
     setState(() {
+      if (mapPoints.isNotEmpty) _propertyBoundary = mapPoints;
+      if (mapBounds != null) _mapBounds = mapBounds;
+      _specialZones = specialZones;
+      _activeZoneSelection = _resumedZoneSelection(sprayableZones);
       _exclusionPolygons = exclusionPolygons;
       _exclusionRings = exclusionRings;
       _exclusionRingNotes = exclusionRingNotes;
@@ -1046,6 +1077,19 @@ class _TrackingScreenState extends State<TrackingScreen>
       });
     }
     return true;
+  }
+
+  /// The zone to spray when the map loads: the one a resumed job was on, if
+  /// it still exists, otherwise every sprayable zone.
+  String _resumedZoneSelection(List<_SpecialZoneOverlay> sprayableZones) {
+    if (sprayableZones.isEmpty) return '';
+    final saved = _draftZoneSelection;
+    if (saved != null &&
+        (saved == _allSprayableSelectionId ||
+            sprayableZones.any((zone) => zone.id == saved))) {
+      return saved;
+    }
+    return _allSprayableSelectionId;
   }
 
   /// Checks that location is on and allowed. Returns the problem, or null
@@ -1468,6 +1512,9 @@ class _TrackingScreenState extends State<TrackingScreen>
             _property?.exclusionZones ?? _draftExclusionZones,
         'recommended_path': _property?.recommendedPath,
         'outer_boundary': _property?.outerBoundary ?? _draftOuterBoundary,
+        'special_zones': _property?.specialZones ?? _draftSpecialZones,
+        'map_geojson': _property?.mapGeojson ?? _draftMapGeojson,
+        'active_zone_selection': _activeZoneSelection,
         'is_completed': false,
       };
 
