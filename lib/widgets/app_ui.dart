@@ -237,3 +237,26 @@ class AppFormat {
     return '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
   }
 }
+
+/// Asks before leaving a screen with an unsaved boundary or zones. Returns
+/// true only when the user picks Discard.
+Future<bool> confirmDiscardUnsavedChanges(BuildContext context) async {
+  final discard = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Discard unsaved changes?'),
+      content: const Text("Your boundary and zones haven't been saved yet."),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('Keep editing'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('Discard'),
+        ),
+      ],
+    ),
+  );
+  return discard ?? false;
+}

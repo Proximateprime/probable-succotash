@@ -13,12 +13,78 @@ import '../models/property_model.dart';
 import '../services/supabase_service.dart';
 import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
+import '../widgets/app_ui.dart';
 import 'outer_boundary_draw_screen.dart'
     show kNeutralMapCenter, kNeutralMapZoom, lastKnownDeviceLocation;
 
 enum BoundarySetupStep { outer, zones }
 
 enum WalkSegmentType { outer, fullZone, sliceZone, exclusion }
+
+/// Walks the boundary [ring] (open, no repeated last point) from [fromPoint]
+/// on edge [fromEdge] to [toPoint] on edge [toEdge], going up the vertex
+/// order when [forward] is true and down it otherwise. Edge i runs from
+/// ring[i] to ring[i + 1].
+///
+/// When both points sit on the same edge, the arc going the other way from
+/// [toPoint] has to travel the whole ring, so each direction gives one side
+/// of the slice.
+@visibleForTesting
+List<LatLng> boundaryArcBetween(
+  List<LatLng> ring,
+  LatLng fromPoint,
+  int fromEdge,
+  LatLng toPoint,
+  int toEdge, {
+  required bool forward,
+}) {
+  final n = ring.length;
+  if (n < 3) return const [];
+
+  bool same(LatLng a, LatLng b) =>
+      (a.latitude - b.latitude).abs() < 1e-8 &&
+      (a.longitude - b.longitude).abs() < 1e-8;
+
+  // How far along edge [edge] a point on it lies, measured from its start.
+  double along(LatLng p, int edge) {
+    final start = ring[edge % n];
+    final dLat = p.latitude - start.latitude;
+    final dLng = p.longitude - start.longitude;
+    return dLat * dLat + dLng * dLng;
+  }
+
+  final arc = <LatLng>[fromPoint];
+  var edge = fromEdge % n;
+  final targetEdge = toEdge % n;
+
+  var goAround = false;
+  if (edge == targetEdge) {
+    final toIsAhead = along(toPoint, edge) >= along(fromPoint, edge);
+    goAround = forward ? !toIsAhead : toIsAhead;
+  }
+
+  while (edge != targetEdge || goAround) {
+    goAround = false;
+    if (forward) {
+      final nextVertex = ring[(edge + 1) % n];
+      if (!same(arc.last, nextVertex)) {
+        arc.add(nextVertex);
+      }
+      edge = (edge + 1) % n;
+    } else {
+      final prevVertex = ring[edge % n];
+      if (!same(arc.last, prevVertex)) {
+        arc.add(prevVertex);
+      }
+      edge = (edge - 1 + n) % n;
+    }
+  }
+
+  if (!same(arc.last, toPoint)) {
+    arc.add(toPoint);
+  }
+  return arc;
+}
 
 class SetupBoundaryScreen extends StatefulWidget {
   const SetupBoundaryScreen({
@@ -133,7 +199,11 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   bool _pathNotClosedWarning = false;
   LatLng? _rejectedJumpPoint;
   int _jumpRejectStreak = 0;
-
+  // Bumped on every start and cancel, so a slow GPS call from an older walk
+  // can't start a second position stream.
+  int _walkGeneration = 0;
+  // True once the boundary or zones change here and are not saved yet.
+  bool _hasUnsavedChanges = false;
 
   @override
   void initState() {
@@ -146,7 +216,9 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   @override
   void dispose() {
     WakelockPlus.disable();
+    _walkGeneration++;
     _positionSubscription?.cancel();
+    _positionSubscription = null;
     super.dispose();
   }
 
@@ -220,6 +292,13 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       final points = _extractPolygonVertices(polygon);
       if (points.length < 4) continue;
 
+      // Save also writes each no-spray zone into the exclusions, so skip
+      // that copy here or it comes back twice.
+      final copyOfSpecial = _specialZones.any(
+        (special) => !special.isSprayable && _ringsSimilar(special.ring, points),
+      );
+      if (copyOfSpecial) continue;
+
       final zoneType = (zone['zone_type'] ??
               ((polygon?['properties'] is Map)
                   ? polygon!['properties']['zone_type']
@@ -291,8 +370,10 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
       if (!granted) return;
 
+      // A timeout lands in the catch below and keeps the current view.
       final position = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 10),
       );
 
       if (!mounted) return;
@@ -314,10 +395,12 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     List<LatLng>? seedTrail,
   }) async {
     if (_isWalking) return;
+    final generation = ++_walkGeneration;
+    bool stale() => !mounted || generation != _walkGeneration;
 
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!mounted) return;
+      if (stale()) return;
       if (!serviceEnabled) {
         _showSnack(
           'Turn on location services to walk a boundary.',
@@ -334,10 +417,10 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       }
 
       var permission = await Geolocator.checkPermission();
-      if (!mounted) return;
+      if (stale()) return;
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
-        if (!mounted) return;
+        if (stale()) return;
       }
       final granted = permission == LocationPermission.always ||
           permission == LocationPermission.whileInUse;
@@ -348,7 +431,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
       await _positionSubscription?.cancel();
       _positionSubscription = null;
-      if (!mounted) return;
+      if (stale()) return;
 
       final preparedSeed = List<LatLng>.from(seedTrail ?? const []);
       if (preparedSeed.length >= 2 &&
@@ -376,13 +459,31 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       });
 
       await WakelockPlus.enable();
-      if (!mounted || !_isWalking) return;
+      if (stale() || !_isWalking) return;
 
-      final current = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.bestForNavigation,
-      );
-      if (!mounted || !_isWalking) return;
-      _acceptSample(current, force: true);
+      Position? current;
+      try {
+        current = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.bestForNavigation,
+          timeLimit: const Duration(seconds: 10),
+        );
+      } on TimeoutException {
+        // No quick fix. The live stream below supplies the points.
+        current = null;
+      }
+      if (stale() || !_isWalking) return;
+      if (current != null) {
+        final firstAccuracy = current.accuracy;
+        final goodFix = firstAccuracy.isFinite &&
+            firstAccuracy <= _walkAutoAddAccuracyThresholdMeters;
+        if (preparedSeed.isEmpty && goodFix) {
+          _acceptSample(current, force: true);
+        } else {
+          // Continuing a trail, or a weak first fix: only move the GPS
+          // marker so no stray point is drawn from where the trail ends.
+          _updateGpsMarker(current);
+        }
+      }
 
       _positionSubscription = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
@@ -394,6 +495,8 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
           _acceptSample(position);
         },
         onError: (_) {
+          if (generation != _walkGeneration) return;
+          _walkGeneration++;
           _positionSubscription?.cancel();
           _positionSubscription = null;
           if (!mounted) return;
@@ -410,6 +513,8 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
         },
       );
     } catch (_) {
+      // A newer walk owns the stream now, so leave it alone.
+      if (generation != _walkGeneration) return;
       await _positionSubscription?.cancel();
       _positionSubscription = null;
       if (!mounted) return;
@@ -435,10 +540,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
     final rawPoint = LatLng(position.latitude, position.longitude);
 
-    setState(() {
-      _currentGps = rawPoint;
-      _currentAccuracy = position.accuracy.isFinite ? position.accuracy : null;
-    });
+    _updateGpsMarker(position);
 
     if (!_isWalking) return false;
 
@@ -477,15 +579,23 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       _poorGpsPromptShown = false;
     }
 
+    // In manual mode only taps add points, so stop before any GPS sample
+    // reaches the filters or the smoothing buffer.
+    if (_manualPointMode && !manualTap) {
+      return false;
+    }
+
     final speedMph = (position.speed.isFinite ? position.speed : 0) * 2.236936;
-    if (!force && accuracy > _walkAutoAddAccuracyThresholdMeters) {
+    if (!force &&
+        !manualTap &&
+        accuracy > _walkAutoAddAccuracyThresholdMeters) {
       setState(() {
         _filteredWalkPoints += 1;
       });
       return false;
     }
 
-    if (!force && speedMph > _walkMaxSpeedMph) {
+    if (!force && !manualTap && speedMph > _walkMaxSpeedMph) {
       setState(() {
         _filteredWalkPoints += 1;
       });
@@ -534,25 +644,38 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       }
     }
 
-    _recentGoodWalkPoints.add(rawPoint);
-    while (_recentGoodWalkPoints.length > _walkSmoothingWindow) {
-      _recentGoodWalkPoints.removeAt(0);
-    }
-
-    final smooth = _smoothedPoint(_recentGoodWalkPoints);
-
-    if (_manualPointMode && !manualTap) {
-      return false;
+    final LatLng pointToAdd;
+    if (manualTap) {
+      // A tap marks the exact spot the user is standing on, so keep the raw
+      // fix and let later smoothing start from here.
+      _recentGoodWalkPoints
+        ..clear()
+        ..add(rawPoint);
+      pointToAdd = rawPoint;
+    } else {
+      _recentGoodWalkPoints.add(rawPoint);
+      while (_recentGoodWalkPoints.length > _walkSmoothingWindow) {
+        _recentGoodWalkPoints.removeAt(0);
+      }
+      pointToAdd = _smoothedPoint(_recentGoodWalkPoints);
     }
 
     _lastAcceptedSampleAt = now;
     setState(() {
       _rejectedJumpPoint = null;
       _pathNotClosedWarning = false;
-      _activeTrail.add(smooth);
+      _activeTrail.add(pointToAdd);
     });
 
     return true;
+  }
+
+  void _updateGpsMarker(Position position) {
+    if (!mounted) return;
+    setState(() {
+      _currentGps = LatLng(position.latitude, position.longitude);
+      _currentAccuracy = position.accuracy.isFinite ? position.accuracy : null;
+    });
   }
 
   LatLng _smoothedPoint(List<LatLng> points) {
@@ -569,19 +692,30 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
   Future<void> _addPointHere() async {
     if (!_isWalking) return;
+    final generation = _walkGeneration;
 
     try {
       final current = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.bestForNavigation,
+        timeLimit: const Duration(seconds: 10),
       );
+      // The walk was cancelled or replaced while waiting for the fix.
+      if (!mounted || generation != _walkGeneration) return;
       final recorded = _acceptSample(current, manualTap: true);
-      if (!recorded) {
+      final weak = !current.accuracy.isFinite ||
+          current.accuracy > _walkAutoAddAccuracyThresholdMeters;
+      if (recorded && weak) {
         _showSnack(
-          'Point not added. Wait for a better GPS fix (under ${_walkAutoAddAccuracyThresholdMeters.toStringAsFixed(0)} m).',
+          'Point added. GPS is weak here, so it may be a little off.',
           color: Colors.orange.shade800,
         );
       }
+    } on TimeoutException {
+      if (!mounted || generation != _walkGeneration) return;
+      _showSnack('No GPS fix yet. Try again in a moment.',
+          color: Colors.orange.shade800);
     } catch (_) {
+      if (!mounted || generation != _walkGeneration) return;
       _showSnack('Could not add point from current GPS fix.',
           color: Colors.red.shade700);
     }
@@ -616,6 +750,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   }
 
   void _cancelWalk() {
+    _walkGeneration++;
     _positionSubscription?.cancel();
     _positionSubscription = null;
     WakelockPlus.disable();
@@ -689,6 +824,10 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     }
 
     setState(() {
+      // A slice only makes a preview; the zone counts once it is made.
+      if (_activeWalkType != WalkSegmentType.sliceZone) {
+        _hasUnsavedChanges = true;
+      }
       switch (_activeWalkType!) {
         case WalkSegmentType.outer:
           _outerBoundary = closed;
@@ -736,7 +875,9 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       _rejectedJumpPoint = null;
     });
 
+    _walkGeneration++;
     _positionSubscription?.cancel();
+    _positionSubscription = null;
     WakelockPlus.disable();
   }
   Future<_ExclusionZoneDraft?> _promptExclusionNote() async {
@@ -925,6 +1066,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       );
       _slicePreview = null;
       _selectedSliceSide = null;
+      _hasUnsavedChanges = true;
     });
   }
 
@@ -1051,32 +1193,14 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     _SliceHit to, {
     required bool forward,
   }) {
-    final n = ring.length;
-    if (n < 3) return const [];
-
-    final arc = <LatLng>[from.point];
-    var edge = from.boundaryEdgeIndex;
-
-    while (edge != to.boundaryEdgeIndex) {
-      if (forward) {
-        final nextVertex = ring[(edge + 1) % n];
-        if (!_samePoint(arc.last, nextVertex)) {
-          arc.add(nextVertex);
-        }
-        edge = (edge + 1) % n;
-      } else {
-        final prevVertex = ring[edge % n];
-        if (!_samePoint(arc.last, prevVertex)) {
-          arc.add(prevVertex);
-        }
-        edge = (edge - 1 + n) % n;
-      }
-    }
-
-    if (!_samePoint(arc.last, to.point)) {
-      arc.add(to.point);
-    }
-    return arc;
+    return boundaryArcBetween(
+      ring,
+      from.point,
+      from.boundaryEdgeIndex,
+      to.point,
+      to.boundaryEdgeIndex,
+      forward: forward,
+    );
   }
 
   _IntersectionResult? _segmentIntersection(
@@ -1248,7 +1372,14 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
         updatePayload['map_geojson'] = outerBoundaryJson;
       }
 
-      await _saveSetupWithFallback(
+      // The old spray path was made for the old shapes, so drop it.
+      final clearsPath =
+          _hasUnsavedChanges && widget.property.recommendedPath != null;
+      if (_hasUnsavedChanges) {
+        updatePayload['recommended_path'] = null;
+      }
+
+      final savedEverything = await _saveSetupWithFallback(
         outerBoundaryJson: outerBoundaryJson,
         fullPayload: updatePayload,
       );
@@ -1261,9 +1392,12 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
       if (!mounted) return;
 
       _showSnack(
-        'Boundary saved.',
+        clearsPath && savedEverything
+            ? 'Boundary saved. Generate a new path when you\'re ready.'
+            : 'Boundary saved.',
         color: Colors.green.shade700,
       );
+      setState(() => _hasUnsavedChanges = false);
       Navigator.of(context).pop(true);
     } catch (e) {
       _showSnack(
@@ -1280,7 +1414,9 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
     }
   }
 
-  Future<void> _saveSetupWithFallback({
+  /// Returns true when the full payload was saved, false when only a
+  /// smaller fallback payload could be stored.
+  Future<bool> _saveSetupWithFallback({
     required Map<String, dynamic> outerBoundaryJson,
     required Map<String, dynamic> fullPayload,
   }) async {
@@ -1288,7 +1424,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
 
     try {
       await supabase.updateProperty(widget.property.id, fullPayload);
-      return;
+      return true;
     } catch (e) {
       // Only retry with fewer fields when the database is missing a column.
       // Anything else (no permission, no connection) goes to the user.
@@ -1325,7 +1461,7 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
             color: Colors.orange.shade800,
           );
         }
-        return;
+        return false;
       } catch (e) {
         lastError = e;
         if (!_isMissingColumnError(e)) rethrow;
@@ -1580,7 +1716,14 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   Widget build(BuildContext context) {
     final outerAcres = _outerAreaAcres();
 
-    return Scaffold(
+    // Back with a walk running or unsaved shapes asks first.
+    return PopScope<Object?>(
+      canPop: !_hasUnsavedChanges && !_isWalking,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        unawaited(_confirmDiscardFromBack());
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('Define Boundaries by Walking'),
       ),
@@ -1783,7 +1926,16 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
           ),
         ],
       ),
+    ),
     );
+  }
+
+  Future<void> _confirmDiscardFromBack() async {
+    final discard = await confirmDiscardUnsavedChanges(context);
+    if (!mounted || !discard) return;
+    if (_isWalking) _cancelWalk();
+    setState(() => _hasUnsavedChanges = false);
+    Navigator.of(context).pop();
   }
 
   static final ButtonStyle _bigFilled = FilledButton.styleFrom(
@@ -1872,7 +2024,10 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   void _deleteSpecialZone(int index) {
     if (index < 0 || index >= _specialZones.length) return;
     final removed = _specialZones[index];
-    setState(() => _specialZones.removeAt(index));
+    setState(() {
+      _specialZones.removeAt(index);
+      _hasUnsavedChanges = true;
+    });
     _showSnack(
       'Removed "${removed.name}". Tap Save to keep this change.',
       action: SnackBarAction(
@@ -1893,7 +2048,10 @@ class _SetupBoundaryScreenState extends State<SetupBoundaryScreen> {
   void _deleteExclusionZone(int index) {
     if (index < 0 || index >= _exclusionZones.length) return;
     final removed = _exclusionZones[index];
-    setState(() => _exclusionZones.removeAt(index));
+    setState(() {
+      _exclusionZones.removeAt(index);
+      _hasUnsavedChanges = true;
+    });
     _showSnack(
       'Removed "${removed.label}". Tap Save to keep this change.',
       action: SnackBarAction(

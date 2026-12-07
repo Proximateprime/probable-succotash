@@ -1491,7 +1491,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
 
     if (!mounted) return;
     setState(() {
-      _property = _property.copyWith(exclusionZones: geoJsonZones);
+      // The save also cleared the old spray path.
+      _property = _property.copyWith(
+        exclusionZones: geoJsonZones,
+        recommendedPath: null,
+      );
       _prepareMapLayers();
     });
   }
@@ -1519,16 +1523,22 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     );
 
     if (!mounted) return;
+    final hadPath = _property.recommendedPath != null;
     setState(() {
-      _property = _property.copyWith(outerBoundary: geoJsonBoundary);
+      // The save also cleared the old spray path.
+      _property = _property.copyWith(
+        outerBoundary: geoJsonBoundary,
+        recommendedPath: null,
+      );
       _prepareMapLayers();
     });
 
+    final pathNote = hadPath ? ' Generate a new path when you\'re ready.' : '';
     _showSnackBar(
       AppSnackBar.success(
         geoJsonBoundary == null
-            ? 'Outer boundary cleared.'
-            : 'Outer boundary saved.',
+            ? 'Outer boundary cleared.$pathNote'
+            : 'Outer boundary saved.$pathNote',
       ),
     );
   }

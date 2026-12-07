@@ -325,15 +325,27 @@ class _WebODMScreenState extends State<WebODMScreen> {
     return Flexible(child: button);
   }
 
+  /// Collapsed by default so the WebODM page keeps most of the screen.
   Widget _buildGuideCard() {
     final scheme = Theme.of(context).colorScheme;
     final mutedStyle = TextStyle(color: scheme.onSurfaceVariant);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
       color: AppTheme.primaryColor.withValues(alpha: 0.08),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: ExpansionTile(
+        title: const Text(
+          'How it works',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(
+          'Property: ${widget.propertyName}',
+          style: mutedStyle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        dense: true,
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
             'Upload your drone video to WebODM. When it finishes, download the GeoJSON boundary and a PNG or JPG map preview.',
@@ -353,10 +365,35 @@ class _WebODMScreenState extends State<WebODMScreen> {
             'Plan limits apply to file size and map area. GeoJSON files can be up to 50 MB.',
             style: mutedStyle,
           ),
-          const SizedBox(height: 8),
-          Text(
-            'Property: ${widget.propertyName}',
-            style: mutedStyle,
+        ],
+      ),
+    );
+  }
+
+  /// Uploading and downloading files may not work inside the app, so offer
+  /// the browser on every platform.
+  Widget _buildOpenInBrowserBar() {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: Theme.of(context).dividerColor),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Uploads and downloads work best in your browser.',
+              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _openWebODMExternally,
+            icon: const Icon(Icons.launch, size: 18),
+            label: const Text('Open WebODM Lightning'),
           ),
         ],
       ),
@@ -451,13 +488,16 @@ class _WebODMScreenState extends State<WebODMScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // While typing in the WebODM page, give it the whole screen.
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Add New Map'),
       ),
       body: Column(
         children: [
-          _buildGuideCard(),
+          if (!keyboardOpen) _buildGuideCard(),
+          if (!kIsWeb) _buildOpenInBrowserBar(),
           Expanded(
             child: kIsWeb
                 ? Center(
@@ -493,7 +533,7 @@ class _WebODMScreenState extends State<WebODMScreen> {
                   )
                 : WebViewWidget(controller: _webViewController!),
           ),
-          _buildImportPanel(),
+          if (!keyboardOpen) _buildImportPanel(),
         ],
       ),
     );

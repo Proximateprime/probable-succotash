@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -7,6 +9,7 @@ import '../models/exclusion_zone_model.dart';
 import '../models/property_model.dart';
 import '../utils/map_import_validator.dart';
 import '../utils/map_tile_defaults.dart';
+import '../widgets/app_ui.dart';
 import 'outer_boundary_draw_screen.dart'
     show
         closeRing,
@@ -45,6 +48,9 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
   /// Corners the user tapped for the zone being drawn.
   final List<LatLng> _corners = [];
   bool _isSaving = false;
+
+  /// True once zones are added or removed here and not saved yet.
+  bool _hasUnsavedChanges = false;
 
   /// Property outline(s) used to warn when a zone sits outside it.
   List<List<List<LatLng>>> _boundaryPolygons = const [];
@@ -200,6 +206,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
       _completedZones.add(zone);
       _newZoneIds.add(zone.id);
       _corners.clear();
+      _hasUnsavedChanges = true;
     });
 
     if (outside) {
@@ -256,6 +263,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
     setState(() {
       final removed = _completedZones.removeLast();
       _newZoneIds.remove(removed.id);
+      _hasUnsavedChanges = true;
     });
   }
 
@@ -280,6 +288,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
                 _completedZones.clear();
                 _newZoneIds.clear();
                 _corners.clear();
+                _hasUnsavedChanges = true;
               });
             },
             style: ElevatedButton.styleFrom(
@@ -332,6 +341,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
         color: Colors.green.shade700,
         seconds: 2,
       );
+      setState(() => _hasUnsavedChanges = false);
       Navigator.pop(context, true);
     } catch (e) {
       _showMessage(
@@ -353,7 +363,14 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
     final scheme = Theme.of(context).colorScheme;
     final drawing = closeRing(_corners);
 
-    return Scaffold(
+    // Back or Cancel with unsaved zones asks first.
+    return PopScope<Object?>(
+      canPop: !_hasUnsavedChanges && !_isDrawing,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        unawaited(_confirmDiscardFromBack());
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('Draw Exclusion Zones'),
         actions: [
@@ -549,7 +566,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
                       child: OutlinedButton(
                         onPressed: _isSaving
                             ? null
-                            : () => Navigator.pop(context, false),
+                            : () => Navigator.maybePop(context, false),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.white,
                           side: const BorderSide(color: Colors.white54),
@@ -606,7 +623,18 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
           ),
         ],
       ),
+    ),
     );
+  }
+
+  Future<void> _confirmDiscardFromBack() async {
+    final discard = await confirmDiscardUnsavedChanges(context);
+    if (!mounted || !discard) return;
+    setState(() {
+      _hasUnsavedChanges = false;
+      _corners.clear();
+    });
+    Navigator.pop(context, false);
   }
 
   @override
