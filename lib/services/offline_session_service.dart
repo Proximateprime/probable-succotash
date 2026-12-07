@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -110,9 +111,8 @@ class OfflineSessionService {
   Future<int> retryFailedSessions() async {
     return _withWriteLock(() async {
       await _ensureInitialized();
-      final failed = _allEntries()
-          .where((entry) => _statusOf(entry) == 'failed')
-          .toList();
+      final failed =
+          _allEntries().where((entry) => _statusOf(entry) == 'failed').toList();
 
       for (final record in failed) {
         final sessionId = _idOf(record);
@@ -376,7 +376,12 @@ class OfflineSessionService {
     }
   }
 
-  Map<String, dynamic> _toSupabasePayload(Map<String, dynamic> source) {
+  Map<String, dynamic> _toSupabasePayload(Map<String, dynamic> source) =>
+      supabasePayloadFor(source);
+
+  /// The columns of a queued job that are sent to Supabase when it syncs.
+  @visibleForTesting
+  static Map<String, dynamic> supabasePayloadFor(Map<String, dynamic> source) {
     const allowed = {
       'id',
       'property_id',
@@ -419,6 +424,9 @@ class OfflineSessionService {
   static const Set<String> _keepServerValueWhenNull = {
     'proof_pdf_url',
     'raw_gnss_data',
+    // Job notes and the photo link are added to the saved job after it is
+    // stored, so a queued copy made before that must not clear them.
+    'checklist_data',
   };
 
   bool _isLikelySchemaMismatch(Object error) {
