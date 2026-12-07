@@ -13,6 +13,7 @@ import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signature/signature.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../models/property_model.dart';
 import '../models/session_model.dart';
 import '../services/storage_service.dart';
 import '../services/supabase_service.dart';
@@ -34,6 +35,10 @@ class ExportScreen extends StatefulWidget {
   final double? estimatedChemicalUsed;
   final double? potentialSavings;
   final String? applicationRateUnit;
+  /// The job and property as the phone has them, used when the server
+  /// doesn't have them yet (a job saved offline).
+  final TrackingSession? localSession;
+  final Property? localProperty;
 
   const ExportScreen({
     Key? key,
@@ -51,6 +56,8 @@ class ExportScreen extends StatefulWidget {
     this.estimatedChemicalUsed,
     this.potentialSavings,
     this.applicationRateUnit,
+    this.localSession,
+    this.localProperty,
   }) : super(key: key);
 
   @override
@@ -398,8 +405,10 @@ class _ExportScreenState extends State<ExportScreen> {
 
     try {
       final supabase = context.read<SupabaseService>();
-      final property = await supabase.fetchProperty(widget.propertyId);
-      final session = await supabase.fetchTrackingSession(widget.sessionId);
+      final property = await supabase.fetchProperty(widget.propertyId) ??
+          widget.localProperty;
+      final session = await supabase.fetchTrackingSession(widget.sessionId) ??
+          widget.localSession;
       final exclusionZoneInfos =
           _parseExclusionZoneEntries(property?.exclusionZones);
       final signatureBytes = _signatureController.isNotEmpty
@@ -721,10 +730,16 @@ class _ExportScreenState extends State<ExportScreen> {
     final bytes = _lastGeneratedPdfBytes;
     if (bytes == null || bytes.isEmpty) return;
 
-    await Printing.layoutPdf(
-      onLayout: (format) async => bytes,
-      name: _pdfFileName,
-    );
+    try {
+      await Printing.layoutPdf(
+        onLayout: (format) async => bytes,
+        name: _pdfFileName,
+      );
+    } catch (e) {
+      logger.w('Opening the print preview failed: $e');
+      _showMessage("Couldn't open the print preview. Please try again.",
+          isError: true);
+    }
   }
 
   Future<void> _shareLocalPdf() async {
