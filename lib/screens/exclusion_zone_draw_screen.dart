@@ -336,7 +336,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
       final count = zonesToSave.length;
       _showMessage(
         count == 0
-            ? 'All exclusion zones removed.'
+            ? 'All no-spray zones removed.'
             : '$count zone${count == 1 ? '' : 's'} saved.',
         color: Colors.green.shade700,
         seconds: 2,
@@ -372,7 +372,7 @@ class _ExclusionZoneDrawScreenState extends State<ExclusionZoneDrawScreen> {
       },
       child: Scaffold(
       appBar: AppBar(
-        title: const Text('Draw Exclusion Zones'),
+        title: const Text('No-spray zones'),
         actions: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),

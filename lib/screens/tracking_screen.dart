@@ -404,7 +404,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Add Point of Interest',
+              "Note what's here",
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     color: Colors.white,
                     fontWeight: FontWeight.w800,
@@ -451,7 +451,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     final result = await showDialog<String?>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Custom POI Label'),
+        title: const Text('What is here?'),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -480,7 +480,7 @@ class _TrackingScreenState extends State<TrackingScreen>
     setState(() {
       _poiMarkers.add(_PoiMarker(point: point, label: label, icon: icon));
     });
-    _showSnackBar(AppSnackBar.success('POI marked: $label'));
+    _showSnackBar(AppSnackBar.success('Noted on the map: $label'));
   }
 
   Future<void> _initializeTracking() async {
@@ -695,7 +695,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Custom Reach / Swath'),
+          title: const Text('Custom spray width'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -720,8 +720,8 @@ class _TrackingScreenState extends State<TrackingScreen>
               ),
               const SizedBox(height: 4),
               const Text(
-                '0.5 ft increments (1.0 - 10.0 ft)',
-                style: TextStyle(fontSize: 12),
+                'Any width from 1 to 10 ft, in half foot steps.',
+                style: TextStyle(fontSize: 13),
               ),
             ],
           ),
@@ -732,7 +732,7 @@ class _TrackingScreenState extends State<TrackingScreen>
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, draft),
-              child: const Text('Use Value'),
+              child: const Text('Use this width'),
             ),
           ],
         ),
@@ -1285,7 +1285,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           _outOfBoundsNoticeShown = true;
           _showSnackBar(
             AppSnackBar.warning(
-              'Current GPS position is outside the imported map area. Tracking points stay locked to the map boundary.',
+              "You're outside the map area. Your path is kept to the edge of the map.",
             ),
           );
         }
@@ -1298,7 +1298,7 @@ class _TrackingScreenState extends State<TrackingScreen>
             _lastNoSprayWarning = DateTime.now();
             _showSnackBar(
               AppSnackBar.warning(
-                'Outside the outer boundary. GPS points are ignored until you are back inside.',
+                "Outside the outer boundary. Your path isn't counted until you're back inside.",
               ),
             );
           }
@@ -1313,7 +1313,7 @@ class _TrackingScreenState extends State<TrackingScreen>
             final active = _activeSprayableZone();
             final message = active != null
                 ? 'Outside ${active.name}. Move back into the selected spray zone.'
-                : 'Outside sprayable zones. Points are ignored until you re-enter one.';
+                : "Outside the spray zones. Your path isn't counted until you're back in one.";
             _showSnackBar(AppSnackBar.warning(message));
           }
         }
@@ -1329,7 +1329,7 @@ class _TrackingScreenState extends State<TrackingScreen>
               HapticFeedback.heavyImpact();
               _showSnackBar(
                 AppSnackBar.warning(
-                  'Entering exclusion zone: $note',
+                  'Entering a no-spray zone: $note',
                 ),
               );
             } else {
@@ -2044,15 +2044,19 @@ class _TrackingScreenState extends State<TrackingScreen>
     setState(() => _isSaving = false);
   }
 
-  Future<void> _confirmStopFromBack() async {
+  /// Asks before ending the job, from Back or the Stop button, so a
+  /// stray tap (gloves, one hand) doesn't end tracking early.
+  Future<void> _confirmStopFromBack({bool fromStopButton = false}) async {
     if (_isSessionEnded || _isSaving || _stopDialogOpen) return;
     _stopDialogOpen = true;
     final stop = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Stop and save this job?'),
-        content: const Text(
-          'Leaving now ends tracking. Your path will be saved and the job summary opens next.',
+        content: Text(
+          fromStopButton
+              ? 'Tracking ends and your path is saved. The job summary opens next.'
+              : 'Leaving now ends tracking. Your path will be saved and the job summary opens next.',
         ),
         actions: [
           TextButton(
@@ -2346,7 +2350,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Treatment Complete Checklist'),
+          title: const Text('Treatment checklist'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -2401,7 +2405,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                         'completed_at': DateTime.now().toUtc().toIso8601String(),
                       })
                   : null,
-              child: const Text('Save Checklist'),
+              child: const Text('Save checklist'),
             ),
           ],
         ),
@@ -3200,8 +3204,8 @@ class _TrackingScreenState extends State<TrackingScreen>
           Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: Colors.white70,
-                  fontSize: 11,
+                  color: Colors.white,
+                  fontSize: 12,
                 ),
           ),
           Text(
@@ -3209,7 +3213,7 @@ class _TrackingScreenState extends State<TrackingScreen>
             style: Theme.of(context).textTheme.labelLarge?.copyWith(
                   color: Colors.white,
                   fontWeight: FontWeight.w700,
-                  fontSize: 14,
+                  fontSize: 16,
                 ),
           ),
         ],
@@ -3348,8 +3352,10 @@ class _TrackingScreenState extends State<TrackingScreen>
                 ),
                 child: Text(
                   _isTracking ? 'LIVE ${_elapsedLabel()}' : 'PAUSED ${_elapsedLabel()}',
+                  // Black reads better than white on every pill colour
+                  // (green, light green, amber, orange, red) in the sun.
                   style: const TextStyle(
-                      color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                      color: Colors.black, fontWeight: FontWeight.bold, fontSize: 13),
                 ),
               ),
               if (_isTracking && _accuracy > 0) ...[
@@ -3357,39 +3363,51 @@ class _TrackingScreenState extends State<TrackingScreen>
                 Text(
                   '±${_accuracy.toStringAsFixed(0)}m',
                   style: TextStyle(
-                    color: _gpsSignalColor().withValues(alpha: 0.9),
-                    fontWeight: FontWeight.w600,
-                    fontSize: 10,
+                    color: _gpsSignalColor(),
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
                   ),
                 ),
               ],
               const SizedBox(width: 8),
-              // Coverage %
+              // Coverage %: the number techs glance at most, so keep it big.
               Text(
                 '${coverage.toStringAsFixed(0)}%',
                 style: const TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16),
+                    color: Colors.white, fontWeight: FontWeight.w800, fontSize: 20),
               ),
               const SizedBox(width: 6),
               Text(
                 AppFormat.miles(distance),
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
+                style: const TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14),
               ),
-              const Spacer(),
-              // Swath width chip (tap opens More sheet)
-              GestureDetector(
-                onTap: _isSessionEnded ? null : _showMoreSheet,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-                  ),
-                  child: Text(
-                    '${AppFormat.feet(_swathWidthFeet)} swath',
-                    style: const TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.w600, fontSize: 12),
+              const SizedBox(width: 6),
+              // Spray width chip (tap opens More sheet). Shrinks with an
+              // ellipsis on narrow phones instead of overflowing.
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: GestureDetector(
+                    onTap: _isSessionEnded ? null : _showMoreSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+                      ),
+                      child: Text(
+                        // "wide" only where there's room for it.
+                        MediaQuery.sizeOf(context).width < 360
+                            ? AppFormat.feet(_swathWidthFeet)
+                            : '${AppFormat.feet(_swathWidthFeet)} wide',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -3432,12 +3450,14 @@ class _TrackingScreenState extends State<TrackingScreen>
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              // Wider gap so a gloved tap on More doesn't hit Stop.
+              const SizedBox(width: 14),
               Expanded(
                 flex: 2,
                 child: ElevatedButton.icon(
-                  onPressed:
-                      (_isSessionEnded || _isSaving) ? null : _stopTracking,
+                  onPressed: (_isSessionEnded || _isSaving)
+                      ? null
+                      : () => _confirmStopFromBack(fromStopButton: true),
                   icon: _isSaving
                       ? const SizedBox(
                           width: 18,
@@ -3486,7 +3506,7 @@ class _TrackingScreenState extends State<TrackingScreen>
           builder: (ctx, setSheetState) {
             final summary = _sessionSummary ?? _buildSessionSummary();
             final remainingPercent = _remainingProductPercent();
-            final sizeLabel = _reachModeEnabled ? 'Reach Depth' : 'Swath Width';
+            final sizeLabel = _reachModeEnabled ? 'Spray reach' : 'Spray width';
 
             return Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
@@ -3568,7 +3588,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white,
                             side: const BorderSide(color: Colors.white38),
-                            minimumSize: const Size(0, 44),
+                            minimumSize: const Size(0, 48),
                           ),
                         ),
                       ),
@@ -3582,11 +3602,11 @@ class _TrackingScreenState extends State<TrackingScreen>
                                   Navigator.pop(ctx);
                                 },
                           icon: const Icon(Icons.add_location_alt_outlined, size: 18),
-                          label: const Text('Mark Spot'),
+                          label: const Text('Mark spot'),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white,
                             side: const BorderSide(color: Colors.white38),
-                            minimumSize: const Size(0, 44),
+                            minimumSize: const Size(0, 48),
                           ),
                         ),
                       ),
@@ -3612,8 +3632,8 @@ class _TrackingScreenState extends State<TrackingScreen>
                     children: [
                       _statChip(label: 'Coverage', value: AppFormat.percent(_liveCoveragePercent())),
                       _statChip(label: 'Distance', value: AppFormat.miles(_distanceMiles())),
-                      _statChip(label: 'Accuracy', value: AppFormat.meters(_accuracy)),
-                      _statChip(label: 'Lat/Lng', value: AppFormat.latLng(_latitude, _longitude)),
+                      _statChip(label: 'GPS accuracy', value: AppFormat.meters(_accuracy)),
+                      _statChip(label: 'Location', value: AppFormat.latLng(_latitude, _longitude)),
                     ],
                   ),
                 ],
@@ -3633,7 +3653,7 @@ class _TrackingScreenState extends State<TrackingScreen>
       backgroundColor: const Color(0xCCD32F2F),
       foregroundColor: Colors.white,
       icon: const Icon(Icons.cancel_outlined),
-      label: const Text('Cancel Job'),
+      label: const Text('Cancel job'),
     );
   }
 
@@ -3670,7 +3690,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                     style: const TextStyle(color: Colors.white),
                     iconEnabledColor: Colors.white,
                     decoration: InputDecoration(
-                      labelText: 'Active Spray Zone',
+                      labelText: 'Spray zone',
                       labelStyle: const TextStyle(color: Colors.white70),
                       enabledBorder: OutlineInputBorder(
                         borderSide: BorderSide(
@@ -3684,7 +3704,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                     items: [
                       const DropdownMenuItem<String>(
                         value: _allSprayableSelectionId,
-                        child: Text('All Sprayable Zones'),
+                        child: Text('All spray zones'),
                       ),
                       ..._sprayableZones().map(
                         (zone) => DropdownMenuItem<String>(
@@ -3706,14 +3726,14 @@ class _TrackingScreenState extends State<TrackingScreen>
                   const SizedBox(height: 18),
                 ],
                 _drawerSwitch(
-                  title: 'Reach Mode',
-                  trailing: _helpIcon('Reach Mode',
-                      'Sprays off to one side instead of full circle. '
-                      'Use when walking parallel to the spray line (e.g. boom sprayer). '
-                      'Heading adjusts with compass or manual trim.'),
+                  title: 'Side spray',
+                  trailing: _helpIcon('Side spray',
+                      'Counts spray off to one side instead of all around you. '
+                      'Use it with a hose or spot sprayer along edges, bushes and fences. '
+                      'The direction follows your compass, or turn it with the arrows.'),
                   subtitle: _reachModeEnabled
                       ? 'Facing ${_headingDirectionLabel(_effectiveReachHeadingDegrees())}'
-                      : 'Off: normal full circle coverage',
+                      : 'Off: counts spray all around you',
                   value: _reachModeEnabled,
                   onChanged: _isSessionEnded ? null : _setReachModeEnabled,
                 ),
@@ -3722,14 +3742,15 @@ class _TrackingScreenState extends State<TrackingScreen>
                     children: [
                       IconButton(
                         onPressed: () => _nudgeReachHeading(-15),
+                        tooltip: 'Turn left',
                         icon: const Icon(Icons.rotate_left),
                         color: Colors.white,
                       ),
                       Expanded(
                         child: Text(
                           _isCompassAvailable
-                              ? 'Compass + trim: ${_headingDirectionLabel(_effectiveReachHeadingDegrees())}'
-                              : 'Manual: ${_headingDirectionLabel(_effectiveReachHeadingDegrees())}',
+                              ? 'Compass: ${_headingDirectionLabel(_effectiveReachHeadingDegrees())}'
+                              : 'Set by hand: ${_headingDirectionLabel(_effectiveReachHeadingDegrees())}',
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: Colors.white,
@@ -3739,6 +3760,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                       ),
                       IconButton(
                         onPressed: () => _nudgeReachHeading(15),
+                        tooltip: 'Turn right',
                         icon: const Icon(Icons.rotate_right),
                         color: Colors.white,
                       ),
@@ -3802,7 +3824,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                       onPressed: _isSessionEnded ? null : _markSpot,
                       icon: const Icon(Icons.add_location_alt_outlined),
                       label: Text(
-                        'Mark Spot  ·  ${_spotRadiusFeet.toStringAsFixed(0)} ft',
+                        'Mark spot  ·  ${_spotRadiusFeet.toStringAsFixed(0)} ft',
                       ),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF6A1B9A),
@@ -3863,8 +3885,8 @@ class _TrackingScreenState extends State<TrackingScreen>
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    _statChip(label: 'Lat/Lng', value: AppFormat.latLng(_latitude, _longitude)),
-                    _statChip(label: 'Accuracy', value: AppFormat.meters(_accuracy)),
+                    _statChip(label: 'Location', value: AppFormat.latLng(_latitude, _longitude)),
+                    _statChip(label: 'GPS accuracy', value: AppFormat.meters(_accuracy)),
                     _statChip(label: 'Distance', value: AppFormat.miles(_distanceMiles())),
                   ],
                 ),
@@ -3897,9 +3919,11 @@ class _TrackingScreenState extends State<TrackingScreen>
           ),
         );
       },
+      // Padding makes a gloved-finger-size tap area around the small icon.
+      behavior: HitTestBehavior.opaque,
       child: const Padding(
-        padding: EdgeInsets.only(left: 4),
-        child: Icon(Icons.help_outline, color: Colors.white38, size: 16),
+        padding: EdgeInsets.all(12),
+        child: Icon(Icons.help_outline, color: Colors.white70, size: 20),
       ),
     );
   }
@@ -4276,6 +4300,9 @@ class _TrackingScreenState extends State<TrackingScreen>
                   top: MediaQuery.of(context).padding.top + 64,
                   child: FloatingActionButton.small(
                     heroTag: 'orientation_lock_btn',
+                    tooltip: _orientationLocked
+                        ? 'Let the map turn'
+                        : 'Stop the map turning',
                     onPressed: () {
                       setState(() => _orientationLocked = !_orientationLocked);
                     },
@@ -4299,7 +4326,7 @@ class _TrackingScreenState extends State<TrackingScreen>
                     onPressed: _isSessionEnded ? null : _showPoiPicker,
                     backgroundColor: const Color(0xCCFF8F00),
                     foregroundColor: Colors.white,
-                    tooltip: 'Add Point of Interest',
+                    tooltip: "Note what's here",
                     child: const Icon(Icons.place_outlined),
                   ),
                 ),

@@ -485,13 +485,13 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                 child: OutlinedButton.icon(
                   onPressed: _prefillAcresCoveredFromSession,
                   icon: const Icon(Icons.auto_fix_high_outlined),
-                  label: const Text('Auto-fill Acres'),
+                  label: const Text('Fill in acres'),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: AppPrimaryButton(
-                  label: 'Calculate Usage',
+                  label: 'Calculate usage',
                   icon: Icons.calculate_outlined,
                   onPressed: _calculateTreatmentUsage,
                   isDense: false,
@@ -732,7 +732,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Start Session Setup'),
+          title: const Text('Job setup'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -742,7 +742,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
-                    labelText: 'Tank Capacity (gal, optional)',
+                    labelText: 'Tank size (gal, optional)',
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -754,7 +754,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true),
                         decoration: const InputDecoration(
-                          labelText: 'Chemical Rate per Acre',
+                          labelText: 'Product rate per acre',
                         ),
                       ),
                     ),
@@ -797,7 +797,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                         final saved = await _loadTrackingStartTemplate();
                         if (saved == null) {
                           setDialogState(() {
-                            templateHint = 'No saved template yet.';
+                            templateHint = 'Nothing saved yet.';
                           });
                           return;
                         }
@@ -813,11 +813,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                               saved.chemicalCostPerUnit?.toStringAsFixed(2) ??
                                   '';
                           unit = saved.applicationRateUnit;
-                          templateHint = 'Loaded saved template.';
+                          templateHint = 'Saved setup loaded.';
                         });
                       },
                       icon: const Icon(Icons.download_outlined),
-                      label: const Text('Load Template'),
+                      label: const Text('Load saved'),
                     ),
                     OutlinedButton.icon(
                       onPressed: () async {
@@ -832,11 +832,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                         );
                         await _saveTrackingStartTemplate(config);
                         setDialogState(() {
-                          templateHint = 'Template saved for this property.';
+                          templateHint = 'Saved for this property.';
                         });
                       },
                       icon: const Icon(Icons.save_outlined),
-                      label: const Text('Save Template'),
+                      label: const Text('Save for next time'),
                     ),
                   ],
                 ),
@@ -849,11 +849,11 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                     );
                     if (suggestedGallons == null) {
                       return const Text(
-                        'Enter rate to see suggested tank fill for full coverage.',
+                        'Enter a rate to see how much to put in the tank.',
                       );
                     }
                     return Text(
-                      'Suggested fill: ${suggestedGallons.toStringAsFixed(2)} gal for full-property treatment.',
+                      'Suggested fill: ${suggestedGallons.toStringAsFixed(2)} gal to treat the whole property.',
                     );
                   },
                 ),
@@ -887,7 +887,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   ),
                 );
               },
-              child: const Text('Start Tracking'),
+              child: const Text('Start tracking'),
             ),
           ],
         ),
@@ -1012,7 +1012,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     if (!_property.hasDrawableArea()) {
       _showSnackBar(
         AppSnackBar.warning(
-            'Set an outer boundary or import a map first, then draw exclusion zones.'),
+            'Set an outer boundary or import a map first, then draw no-spray zones.'),
       );
       return;
     }
@@ -2153,8 +2153,8 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                             : 'The property owner has not set up a map for this property yet.',
                         style: Theme.of(context)
                             .textTheme
-                            .bodySmall
-                            ?.copyWith(color: Colors.white70),
+                            .bodyMedium
+                            ?.copyWith(color: Colors.white),
                       ),
                       if (_canEdit) ...[
                         const SizedBox(height: 10),
@@ -2341,7 +2341,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
             ),
             _setupButton(
               icon: Icons.edit_location_alt_outlined,
-              label: 'Exclusion zones',
+              label: 'No-spray zones',
               onPressed: _openExclusionZoneDrawer,
             ),
           ],
@@ -2396,7 +2396,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
     if (totalAcres != null &&
         sprayableAcres != null &&
         (totalAcres - sprayableAcres) > 0.005) {
-      sprayableDetail = '${AppFormat.acres(sprayableAcres)} sprayable';
+      sprayableDetail = '${AppFormat.acres(sprayableAcres)} to spray';
     }
 
     return Scaffold(
@@ -2515,7 +2515,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   : Icon(Icons.play_arrow,
                       size: _outdoorModeEnabled ? 32 : 24),
               label: Text(
-                'Start Tracking',
+                'Start tracking',
                 style: TextStyle(
                   fontSize: _outdoorModeEnabled ? 22 : 16,
                   fontWeight: FontWeight.w700,
