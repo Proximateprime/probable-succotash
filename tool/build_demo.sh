@@ -8,7 +8,11 @@ cd "$(dirname "$0")/.."
 
 out="${1:-build/covertrack-demo-web.zip}"
 
-flutter build web --release -t lib/main_demo.dart --base-href / --no-tree-shake-icons --no-wasm-dry-run
+# The demo keeps its data in the page, so it gets no real backend address
+# or key: these placeholders keep the live project's out of the build.
+flutter build web --release -t lib/main_demo.dart --base-href / --no-tree-shake-icons --no-wasm-dry-run \
+  --dart-define=SUPABASE_URL=https://demo.invalid \
+  --dart-define=SUPABASE_ANON_KEY=demo-no-backend
 
 # The demo's own page: the intro, and the hook the app waits on to start.
 cp web_demo/index.html build/web/index.html

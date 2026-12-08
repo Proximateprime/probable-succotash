@@ -19,6 +19,8 @@ import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../helpers/real_fonts.dart';
+
 class _NoRealGps extends GeolocatorPlatform {}
 
 const _shots = bool.fromEnvironment('DEMO_SHOTS');
@@ -52,6 +54,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() async {
+    // Pictures are only useful with readable text.
+    if (_shots) await loadRealFonts();
     // Real network for the app's Google fonts, and a temp folder for Hive.
     HttpOverrides.global = null;
     final docs = Directory.systemTemp.createTempSync('demo_docs');
