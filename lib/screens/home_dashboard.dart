@@ -3049,8 +3049,8 @@ class _HomeDashboardState extends State<HomeDashboard> {
         ),
         children: [
           TileLayer(
-            urlTemplate:
-                'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
+            urlTemplate: MapTileDefaults.satellite(
+                'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'),
             userAgentPackageName: MapTileDefaults.userAgent,
             errorImage: MapTileDefaults.offlineTileImage,
             evictErrorTileStrategy:

@@ -2134,7 +2134,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
                   ),
                   children: [
                     TileLayer(
-                      urlTemplate: _satelliteUrlTemplate,
+                      urlTemplate: MapTileDefaults.satellite(_satelliteUrlTemplate),
                       userAgentPackageName: MapTileDefaults.userAgent,
                       errorImage: MapTileDefaults.offlineTileImage,
                       evictErrorTileStrategy:
@@ -2228,7 +2228,7 @@ class _PropertyDetailScreenState extends State<PropertyDetailScreen> {
           ),
           children: [
             TileLayer(
-              urlTemplate: _satelliteUrlTemplate,
+              urlTemplate: MapTileDefaults.satellite(_satelliteUrlTemplate),
               userAgentPackageName: MapTileDefaults.userAgent,
               errorImage: MapTileDefaults.offlineTileImage,
               evictErrorTileStrategy:

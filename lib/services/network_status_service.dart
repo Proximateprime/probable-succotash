@@ -52,7 +52,13 @@ class NetworkStatusService {
     return hasUsableConnection(results, timeout: timeout);
   }
 
+  /// Replaces the Supabase reachability check. The web demo has no backend
+  /// to reach, so it sets this to report online.
+  static Future<bool> Function()? probeOverride;
+
   static Future<bool> _probeSupabase(Duration timeout) async {
+    final override = probeOverride;
+    if (override != null) return override();
     try {
       // April 2026 hardening: avoid direct anon calls to PostgREST root (/rest/v1/).
       // We use the Supabase client API with a lightweight table query instead.

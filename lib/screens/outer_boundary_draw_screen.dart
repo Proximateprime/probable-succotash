@@ -602,7 +602,7 @@ class _OuterBoundaryDrawScreenState extends State<OuterBoundaryDrawScreen> {
                     ),
                     children: [
                       TileLayer(
-                        urlTemplate: kUsgsImageryUrlTemplate,
+                        urlTemplate: MapTileDefaults.satellite(kUsgsImageryUrlTemplate),
                         userAgentPackageName: MapTileDefaults.userAgent,
                         errorImage: MapTileDefaults.offlineTileImage,
                         evictErrorTileStrategy:
@@ -1013,7 +1013,7 @@ class _BoxBoundaryDrawScreenState extends State<BoxBoundaryDrawScreen> {
                     ),
                     children: [
                       TileLayer(
-                        urlTemplate: kUsgsImageryUrlTemplate,
+                        urlTemplate: MapTileDefaults.satellite(kUsgsImageryUrlTemplate),
                         userAgentPackageName: MapTileDefaults.userAgent,
                         errorImage: MapTileDefaults.offlineTileImage,
                         evictErrorTileStrategy:

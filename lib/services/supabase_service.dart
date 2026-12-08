@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, protected;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/app_constants.dart';
 import 'package:logger/logger.dart';
@@ -34,13 +34,22 @@ String mapLimitReachedMessage(int activeCount, int maxMaps) {
 }
 
 class SupabaseService {
-  static final SupabaseService _instance = SupabaseService._internal();
+  static SupabaseService _instance = SupabaseService._internal();
 
   factory SupabaseService() {
     return _instance;
   }
 
   SupabaseService._internal();
+
+  /// For a stand-in backend (the web demo) that extends this class.
+  @protected
+  SupabaseService.forSubclass();
+
+  /// Swaps the app-wide instance. Call before any screen is built.
+  static void overrideInstance(SupabaseService service) {
+    _instance = service;
+  }
 
   late SupabaseClient _client;
 
