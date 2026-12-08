@@ -80,6 +80,9 @@ void main() {
       'dev.fluttercommunity.plus/sensors/barometer',
       'dev.fluttercommunity.plus/wakelock_plus',
       'spraymap/raw_gnss_measurements',
+      // Supabase listens for sign-in links; a test has no link handler.
+      'com.llfbandit.app_links/messages',
+      'com.llfbandit.app_links/events',
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(name), (call) async => null);
