@@ -67927,18 +67927,18 @@ p=l==null?p:l}else p=l
 d=A.ug(e,B.be,new A.vk(h,n,h,h,3,B.ac,new A.bK(c,B.O)),g,new A.rK(h,h,h,h,new A.bK(o,B.O),h,h,h,h,h,h,h,h,h),new A.vB(p,h,h,h,h,h),new A.zu(r),j,new A.B6(q),B.b7C,B.a0g,m,new A.uc(d),f,!0)
 m=b.b
 q=this.a
-e=q.a
-if(e.e)e="/reset-password"
-else e=e.d?"/home":"/"
+j=q.a
+if(j.e)e="/reset-password"
+else e=j.d?"/home":"/"
 return new A.AL(q.d,$.brB(),e,new A.b0y(q),"CoverTrack",s,d,m,!1,h)},
 $C:"$3",
 $R:3,
 $S:403}
 A.b0y.prototype={
-$1(a){var s,r=this.a
-if(r.a.e)s="/reset-password"
-else if($.brB().ar(0,a))s=a
-else{r=r.a.d?"/home":"/"
+$1(a){var s,r=this.a,q=r.a
+if(q.e)s="/reset-password"
+else{if($.brB().ar(0,a))r=a
+else r=r.a.d?"/home":"/"
 s=r}r=$.brB().h(0,s)
 r.toString
 return A.b([A.dZ(r,!1,new A.lt(s,null),t.H)],t.mp)},
@@ -73360,28 +73360,28 @@ o===$&&A.a()
 n=i.Q
 n===$&&A.a()
 o=A.AJ(h,o,n,new A.tf(e?252:255,!1,!1,20,4,0.5,3,40,3,!1,0.005),i.gXy())
-n=t.p
-m=A.b([A.Cr($.yl(),B.h0,B.h3,u.y,"com.covertrack.app")],n)
-if(g.length>=4){e=B.ey.aa(0.16)
+e=t.p
+n=A.b([A.Cr($.yl(),B.h0,B.h3,u.y,"com.covertrack.app")],e)
+if(g.length>=4){m=B.ey.aa(0.16)
 l=i.x
 k=l?B.h6:B.ey
-m.push(A.lm(A.b([A.kq(k,l?3:2.5,e,!0,g)],t.fO)))}e=i.e
-if(e.length!==0){l=new A.hD(e,A.S(e).i("hD<1>"))
-m.push(A.G8(l.gkW(l).eg(0,new A.aZK(i),t.xM).e0(0)))}p=A.qe(B.dp,new A.n7(m,o,p,h),h,new A.aZL(i),h,h,new A.aZM(i),h,h,new A.aZN(i))
+n.push(A.lm(A.b([A.kq(k,l?3:2.5,m,!0,g)],t.fO)))}m=i.e
+if(m.length!==0){l=new A.hD(m,A.S(m).i("hD<1>"))
+n.push(A.G8(l.gkW(l).eg(0,new A.aZK(i),t.xM).e0(0)))}p=A.qe(B.dp,new A.n7(n,o,p,h),h,new A.aZL(i),h,h,new A.aZM(i),h,h,new A.aZN(i))
 o=A.G(s,h,h,h,h,B.cO,h,h,h)
-m=e.length
+n=m.length
 l=f.rx
-o=A.b([o,B.bk,A.G("Corners: "+m+"/2",h,h,h,h,A.dF(h,h,l==null?f.k3:l,h,h,h,h,h,h,h,h,13,h,h,h,h,h,!0,h,h,h,h,h,h,h,h),h,h,h)],n)
-if(e.length===2){m=i.x
-l=A.cm(m?B.nW:B.Cq,h,h,h)
-k=A.G(m?"Done":"Adjust corners",h,h,h,h,h,h,h,h)
-B.f.M(o,A.b([B.aI,A.l1(l,k,new A.aZO(i),A.jx(h,h,m?B.da:B.eI,h,h,h,h,h,h,B.F,h,B.UO,h,h,h,h,h,h,h,h))],n))}p=A.b_(A.ew(B.bs,A.b([p,A.ej(h,new A.d2(B.bZ,h,h,A.dK(new A.aj(B.dV,A.au(o,B.V,B.y,B.ar),h),h,h,h),h),h,h,12,12,12,h)],n),B.T,B.br,h),1,h)
+o=A.b([o,B.bk,A.G("Corners: "+n+"/2",h,h,h,h,A.dF(h,h,l==null?f.k3:l,h,h,h,h,h,h,h,h,13,h,h,h,h,h,!0,h,h,h,h,h,h,h,h),h,h,h)],e)
+if(m.length===2){n=i.x
+l=A.cm(n?B.nW:B.Cq,h,h,h)
+k=A.G(n?"Done":"Adjust corners",h,h,h,h,h,h,h,h)
+B.f.M(o,A.b([B.aI,A.l1(l,k,new A.aZO(i),A.jx(h,h,n?B.da:B.eI,h,h,h,h,h,h,B.F,h,B.UO,h,h,h,h,h,h,h,h))],e))}p=A.b_(A.ew(B.bs,A.b([p,A.ej(h,new A.d2(B.bZ,h,h,A.dK(new A.aj(B.dV,A.au(o,B.V,B.y,B.ar),h),h,h,h),h),h,h,12,12,12,h)],e),B.T,B.br,h),1,h)
 o=i.r
-m=i.f
-l=m?h:new A.aZP(i)
-k=!m
-j=!k||e.length===0?h:i.gaE7()
-return A.tG(!r,A.hZ(q,h,A.au(A.b([p,A.bEV(o,h,m,l,!k||e.length<2?h:i.gYj(),j,B.ey,"Save","Clear")],n),B.N,B.y,B.H),h,h,!1,h),new A.aZQ(i),t.X)},
+n=i.f
+l=n?h:new A.aZP(i)
+k=!n
+j=!k||m.length===0?h:i.gaE7()
+return A.tG(!r,A.hZ(q,h,A.au(A.b([p,A.bEV(o,h,n,l,!k||m.length<2?h:i.gYj(),j,B.ey,"Save","Clear")],e),B.N,B.y,B.H),h,h,!1,h),new A.aZQ(i),t.X)},
 qZ(){var s=0,r=A.p(t.H),q,p=this,o,n
 var $async$qZ=A.l(function(a,b){if(a===1)return A.m(b,r)
 for(;;)switch(s){case 0:n=p.c
@@ -78803,7 +78803,8 @@ d=i.Q
 r=d==null
 if(r)q=h
 else{q=d.w
-q=q!=null&&q.length!==0}q=q===!0?"https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png":u.y
+q=q!=null&&q.length!==0}if(q===!0)q="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+else q=u.y
 if(r)d=h
 else{d=d.w
 d=d!=null&&d.length!==0}d=d===!0?B.h3:B.b5
@@ -79112,10 +79113,13 @@ s.p4=r.b
 s.R8=r.f},
 $S:0}
 A.bln.prototype={
-$1(a){var s,r=this.a
-if(r.c==null)return
+$1(a){var s,r,q=this.a
+if(q.c==null)return
+q=q.y
 s=this.b
-r.y.BM(new A.aA(s.a,s.b),17)},
+r=q.a
+r===$&&A.a()
+q.BM(new A.aA(s.a,s.b),Math.max(17,r.a.a.e))},
 $S:4}
 A.bkG.prototype={
 $0(){var s=this.a
@@ -79276,7 +79280,7 @@ $1(a){return a.co()},
 $S:143}
 A.blX.prototype={
 $1(a){var s=this.a
-if(s.k2){a.aB(0)
+if(s.k2||s.c==null){a.aB(0)
 return}if(s.c==null){a.aB(0)
 return}if(s.k1&&s.aW==null)s.D(new A.blW(s))},
 $S:88}
@@ -180078,7 +180082,7 @@ s($,"c5O","bIY",()=>A.cu("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",!0,!1))
 s($,"c75","bxE",()=>new A.G5(A.me()))
 s($,"c81","lM",()=>new A.a7u(A.me(),A.dD(null,t.H)))
 s($,"c84","bxI",()=>new A.Gw(A.me()))
-s($,"c8O","a0g",()=>new A.HK(A.me()))
+r($,"c8O","a0g",()=>new A.HK(A.me()))
 s($,"ccP","DK",()=>A.me())
 s($,"c6Z","brp",()=>new A.FW(A.me()))
 s($,"c76","yl",()=>A.bSj(A.bCe(A.b([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,8,215,99,216,216,216,0,0,0,4,0,1,240,109,196,71,0,0,0,0,73,69,78,68,174,66,96,130],t.t)),1))
